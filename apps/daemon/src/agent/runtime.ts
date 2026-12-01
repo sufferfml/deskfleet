@@ -7,7 +7,8 @@ import { AgentJournal, errorMessage, liveTurn, requireActiveSession, timestamp }
 import { autoApprovePermission, type AgentCommand, type AgentInput, type AgentPermission, type AgentRun, type AgentSessionRecord, type AgentSnapshot, type AgentTurn } from "@deskfleet/protocol/agent"
 
 import { applyAgentConfiguration, readAgentConfiguration } from "./configuration.ts"
-import { agentComposerCatalog, agentConfiguration, agentPromptCapabilities, normalizeAgentConfigurationSelection, type AgentConfiguration, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
+import { agentComposerCatalog, agentConfiguration, agentPromptCapabilities, normalizeAgentConfigurationSelection, selectAgentOption, type AgentConfiguration, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
+import { selectReadOnlyMode } from "../super-agent/evidence-handoff.ts"
 import { AgentComposerCommands } from "./composer-commands.ts"
 import { savedAgentConfiguration } from "./session-configuration.ts"
 import { withRestoredSessionMode } from "@deskfleet/agent-core"
@@ -396,6 +397,10 @@ export class AgentRuntime {
         ? this.#availableConfiguration ?? availableConfiguration ?? savedConfiguration.options
         : withRestoredSessionMode(responseOptions, savedConfiguration.options)
       this.#availableConfiguration = configOptions
+      if (savedConfiguration.readOnly && requested.mode === undefined) {
+        const readOnlyMode = selectReadOnlyMode(selectAgentOption(configOptions, "mode", "mode"))
+        if (readOnlyMode) requested.mode = readOnlyMode
+      }
       configOptions = await applyAgentConfiguration(connection, providerSessionId, configOptions, requested,
         options => { this.#availableConfiguration = options }, responseOptions === undefined)
       await this.#recordConfiguration(providerSessionId, configOptions)
