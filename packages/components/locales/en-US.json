@@ -234,9 +234,9 @@
       "stopping": "Stopping…",
       "stopped": "@:superAgent.status.stopped",
       "unconfirmed": "Stop not confirmed",
-      "dispatching": "Dispatching to Worker…",
+      "dispatching": "Handing off to Worker…",
       "waiting": "Waiting for the result…",
-      "queued": "Dispatched, waiting to start…",
+      "queued": "Delivered, waiting to start…",
       "working": "Working on this task…",
       "attention": "Waiting for your approval or reply…"
     },
