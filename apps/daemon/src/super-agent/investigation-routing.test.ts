@@ -22,9 +22,9 @@ import {
   type SuperEvidenceEntry,
 } from "./evidence-handoff.ts"
 import { superDecisionInstructions, superDecisionSchema } from "./model.ts"
-import { routeSuperMessage, type SuperRouteContext, type SuperRouteResult } from "./router.ts"
+import { frontendContext, routeSuperMessage, type SuperRouteContext, type SuperRouteResult } from "./router.ts"
 import { SuperAgentService } from "./service.ts"
-import { emptyState, type SuperStateStore, type SuperUserState } from "./state.ts"
+import { emptyState, type StoredSuperMessage, type StoredSuperTicket, type SuperRoom, type SuperStateStore, type SuperUserState } from "./state.ts"
 import { LocalSuperStore } from "./store.ts"
 import type { SuperWorkers } from "./worker.ts"
 import { superWorkspaces } from "./workspaces.ts"
@@ -184,6 +184,12 @@ test("decision schema and instructions encode read-only authority, foreground/wo
   assert.match(superDecisionInstructions, /12 cumulative evidence items/iu)
   assert.match(superDecisionInstructions, /never dispatch a worker merely to gather facts/iu)
   assert.match(superDecisionInstructions, /FIRST decision/u)
+  assert.match(superDecisionInstructions, /never by conversation turn count or number of lightweight reads/iu)
+  assert.match(superDecisionInstructions, /capability boundaries/iu)
+  assert.match(superDecisionInstructions, /continue a single active non-stopped readOnly ticket/iu)
+  assert.match(superDecisionInstructions, /never route a read-only check into a write-authorized ticket/iu)
+  assert.match(superDecisionInstructions, /without requiring a preliminary read round/iu)
+  assert.match(superDecisionInstructions, /create a NEW write ticket/u)
 })
 
 test("division of labor: historical conclusion answers directly; unknown root cause dispatches read-only investigation on first pass; continuity & stopped-ticket boundaries hold", async () => {
@@ -1084,4 +1090,699 @@ test("integration: read-only investigation with real AgentSessions clamps mode t
   assert.equal(modesAtPrompt[4], "read-only")
 
   assert.deepEqual(modesAtPrompt, ["read-only", "read-only", "workspace-write", "read-only", "read-only"])
+})
+
+test("exhausted evidence budget validation feedback guides honest direct answers and active readOnly continuation", async () => {
+  for (const extraBatchSize of [1, 13] as const) {
+    let calls = 0
+    let observedError = ""
+    const result = await routeSuperMessage(baseContext("排查能力边界与未验证假设"), {
+      evidence: async req => JSON.stringify({ path: req.kind === "read" ? req.path : "ticket", text: "partial clue" }),
+      model: async packet => {
+        calls++
+        if (calls <= 5) {
+          return {
+            reason: `evidence round ${calls}`,
+            actions: [{ kind: "evidence", request: { kind: "read", workspaceId, rootIndex: 0, path: `src/step-${calls}.ts` } }],
+          }
+        }
+        if (calls === 6) {
+          assert.equal((packet.evidenceBudget as { exhausted: boolean }).exhausted, true)
+          return {
+            reason: "try extra read after budget exhausted",
+            actions: Array.from({ length: extraBatchSize }, (_, i) => ({
+              kind: "evidence",
+              request: { kind: "read", workspaceId, rootIndex: 0, path: `src/extra-${i}.ts` },
+            })),
+          }
+        }
+        observedError = String(packet.validationError ?? "")
+        return {
+          reason: "continue matching active readOnly investigation with collected clues",
+          actions: [{
+            kind: "continue",
+            ticketId: "T23",
+            prompt: "前台已读 step-1..5，剩余线索请核查跨层工具契约。",
+            acceptanceUpdate: "继续只读核查跨层工具契约并回报能力边界。",
+          }],
+        }
+      },
+    })
+    assert.equal(calls, 7)
+    assert.match(observedError, /answer directly only if verified evidence suffices without unverified assumptions/u)
+    assert.match(observedError, /continue a single matching active readOnly ticket or create a new readOnly=true ticket/u)
+    assert.equal(result.actions[0]?.kind, "continue")
+    assert.equal(result.actions[0]?.kind === "continue" && result.actions[0].ticketId, "T23")
+  }
+})
+
+function replayTicket(ticket: Omit<StoredSuperTicket, "provider" | "summary"> & { provider?: string; summary?: string }): StoredSuperTicket {
+  return { provider: "codex", summary: "", ...ticket }
+}
+
+function replayRoom(tickets: StoredSuperTicket[], messages: StoredSuperMessage[], focusTicketId?: string): SuperRoom {
+  return {
+    workspaceId,
+    provider: "codex",
+    messages,
+    tickets,
+    recentTicketIds: tickets.filter(t => !t.archiveState).map(t => t.id).slice(-5),
+    ...(focusTicketId ? { focusTicketId } : {}),
+  }
+}
+
+function replayHistory(tickets: StoredSuperTicket[]): AgentSessionRecord[] {
+  return tickets.flatMap(ticket => ticket.sessionId ? [{
+    id: ticket.sessionId,
+    title: ticket.title,
+    workspaceId,
+    provider: "codex",
+    context: "worktree" as const,
+    lifecycle: "ready" as const,
+    archiveState: ticket.archiveState ? "archived" as const : "active" as const,
+    createdAt: ticket.updatedAt,
+    updatedAt: ticket.updatedAt,
+    lastEventSeq: "100",
+  }] : [])
+}
+
+function replayContextFor(room: SuperRoom, userMessage: StoredSuperMessage): SuperRouteContext {
+  return frontendContext(
+    room,
+    userMessage,
+    [{ id: workspaceId, name: "DeskFleet", roots: ["/workspace/deskfleet"] }],
+    [{ id: "codex", name: "Codex" }],
+    replayHistory(room.tickets),
+  )
+}
+
+test("replay sample 1 ([537]-[543]): foreground stays on known conclusions & concept tradeoffs, then hands off capability-boundary check directly to active readOnly ticket", async t => {
+  const roAutoTicket = replayTicket({
+    id: "T-RO-121",
+    title: "查明从需求到部署的自动化流程在哪里中断",
+    scope: "目标：定位自动化流程首个断点并给出最小纠正建议。授权：只读核对文档、skill、源码、运行版本、配置及会话记录。边界：不改文件或配置，不触发真实流程。",
+    readOnly: true,
+    sessionId: "sess-121",
+    summary: "第一个断点在需求进入与首次触发入口：现版仅认消息开头的 /automation 或 $automation，普通开发需求默认不挂载自动化流水线。",
+    updatedAt: "2026-12-01T16:12:52.682Z",
+  })
+  const writeAutoTicket = replayTicket({
+    id: "T-W-117",
+    title: "在项目助手接入自动化交付与验收",
+    scope: "目标：接入自动化流程。授权：修改源码、测试与文档。边界：不安装或发布。",
+    sessionId: "sess-117",
+    summary: "已完成后台流程引擎雏形，暂缓进一步开发。",
+    updatedAt: "2026-12-01T10:00:00.000Z",
+  })
+  const unrelatedWriteTicket = replayTicket({
+    id: "T-W-114",
+    title: "修复已归档 Worker 仍让侧栏显示执行中的问题",
+    scope: "修改侧栏状态判断与测试。",
+    sessionId: "sess-114",
+    updatedAt: "2026-12-01T15:00:00.000Z",
+  })
+  const archivedTicket = replayTicket({
+    id: "T-ARCH-115",
+    title: "实现只读调查分工与取证触顶交接",
+    scope: "修改只读调查路由并本地提交。",
+    sessionId: "sess-115",
+    archiveState: "archived",
+    updatedAt: "2026-12-01T16:38:16.255Z",
+  })
+
+  const messages: StoredSuperMessage[] = [
+    {
+      id: "worker:T-RO-121:628",
+      role: "worker",
+      workerEvent: "result",
+      ticketId: roAutoTicket.id,
+      sessionId: roAutoTicket.sessionId,
+      text: "第一个断点在需求进入与首次触发入口：普通需求默认不挂载自动化流水线，仅认消息开头的 /automation 或 $automation。",
+      createdAt: "2026-12-01T16:12:52.682Z",
+    },
+  ]
+  const room = replayRoom([roAutoTicket, writeAutoTicket, unrelatedWriteTicket, archivedTicket], messages, roAutoTicket.id)
+
+  // Turn 1 [537]: classify fix ownership from T-RO-121 conclusion -> foreground direct answer.
+  const msg537: StoredSuperMessage = {
+    id: "msg-537",
+    role: "user",
+    replyTo: "worker:T-RO-121:628",
+    text: "修复这些断点，是需要改造 automation skill 还是在 Deskfleet SA 的代码上改？",
+    createdAt: "2026-12-01T17:46:49.532Z",
+  }
+  messages.push(msg537)
+  const r537 = await routeSuperMessage(replayContextFor(room, msg537), {
+    model: async packet => {
+      const dir = packet.directory as Array<{ id: string; readOnly?: boolean }>
+      assert.equal(dir.some(item => item.id === archivedTicket.id), false, "archived tickets must not enter directory")
+      assert.equal(dir.find(item => item.id === roAutoTicket.id)?.readOnly, true)
+      assert.equal(dir.find(item => item.id === writeAutoTicket.id)?.readOnly, undefined)
+      assert.equal((packet.recent as Array<{ role: string }>).some(m => m.role === "worker"), false)
+      assert.equal((packet.quote as { ticketId?: string } | undefined)?.ticketId, roAutoTicket.id)
+      return {
+        reason: "现有 T-RO-121 只读报告已查明断点归属，无代码修改授权，前台直答。",
+        actions: [{ kind: "answer", text: "首要修复在调度入口代码，skill 仅需同步交付规范。" }],
+      }
+    },
+  })
+  assert.equal(r537.actions[0]?.kind, "answer")
+  messages.push({ id: "msg-538", role: "assistant", sourceMessageId: msg537.id, text: r537.actions[0].text, createdAt: "2026-12-01T17:47:18.755Z" })
+
+  // Turn 2 [539]: product vs skill boundary + check whether explicit entry was proven broken -> lightweight read-only lookup -> foreground answer.
+  const msg539: StoredSuperMessage = {
+    id: "msg-539",
+    role: "user",
+    replyTo: "msg-538",
+    text: "为什么要让一个产品迁就一个 skill。还是说不改 Deskfleet SA，就不可能跑通整个自动化流程？",
+    createdAt: "2026-12-01T17:50:25.858Z",
+  }
+  messages.push(msg539)
+  let calls539 = 0
+  const r539 = await routeSuperMessage(replayContextFor(room, msg539), {
+    evidence: async req => {
+      assert.equal(req.kind, "history")
+      assert.equal(req.sessionId, "sess-121")
+      return JSON.stringify({
+        messages: [{ role: "assistant", text: "121 报告明确区分：显式 /automation 入口已有引擎支持，仅普通需求未自动挂载。" }],
+      })
+    },
+    model: async packet => {
+      calls539++
+      if (calls539 === 1) {
+        return { reason: "复核 121 完整记录以区分显式入口与普通需求", actions: [{ kind: "evidence", request: { kind: "history", sessionId: "sess-121" } }] }
+      }
+      assert.match(JSON.stringify(packet.evidence), /显式 \/automation/u)
+      return {
+        reason: "121 记录已覆盖设计边界与显式入口差异，前台直答。",
+        actions: [{ kind: "answer", text: "显式 /automation 入口已存在；只有想让普通需求不写命令自动进入流程时才涉及产品层。" }],
+      }
+    },
+  })
+  assert.equal(calls539, 2)
+  assert.equal(r539.actions[0]?.kind, "answer")
+  messages.push({ id: "msg-540", role: "assistant", sourceMessageId: msg539.id, text: r539.actions[0].text, createdAt: "2026-12-01T17:50:55.596Z" })
+
+  // Turn 3 [541]: plain-language conceptual explanation & user-impact tradeoff -> foreground direct answer.
+  const msg541: StoredSuperMessage = {
+    id: "msg-541",
+    role: "user",
+    replyTo: "msg-540",
+    text: "我的目标确实是「「普通需求也可以自动进入流程」，但我不知道为什么需要在 Deskfleet SA 的产品层做改动？以及这样的改动是否会影响到不走自动化流程的其他用户。用非程序员也能听懂的话向我详细解释。",
+    createdAt: "2026-12-01T17:55:04.311Z",
+  }
+  messages.push(msg541)
+  const r541 = await routeSuperMessage(replayContextFor(room, msg541), {
+    model: async () => ({
+      reason: "概念原理解释与产品影响取舍，无新代码核验需求，前台直答。",
+      actions: [{ kind: "answer", text: "产品也可以只提供一个更小、更通用的能力：让你为自己选定的项目保存一条规则，不影响其他用户。" }],
+    }),
+  })
+  assert.equal(r541.actions[0]?.kind, "answer")
+  messages.push({ id: "msg-542", role: "assistant", sourceMessageId: msg541.id, text: r541.actions[0].text, createdAt: "2026-12-01T17:55:59.526Z" })
+
+  // Turn 4 [543]: challenges premise & demands verifying current agent tool capability boundaries -> FIRST decision continues active readOnly T-RO-121!
+  const msg543: StoredSuperMessage = {
+    id: "msg-543",
+    role: "user",
+    text: "「产品也可以只提供一个更小、更通用的能力：让你为自己选定的项目保存一条规则」，为什么需要产品提供这个能力？目前给 agent 开启的调用工具的能力还不够吗？",
+    createdAt: "2026-12-01T17:59:22.974Z",
+  }
+  messages.push(msg543)
+  let calls543 = 0
+  const ctx543 = replayContextFor(room, msg543)
+  const r543 = await routeSuperMessage(ctx543, {
+    model: async packet => {
+      calls543++
+      const dir = packet.directory as Array<{ id: string; readOnly?: boolean }>
+      assert.equal(dir.some(item => item.id === "T-FUTURE-124"), false, "future tickets must not be visible")
+      assert.equal(dir.find(item => item.id === roAutoTicket.id)?.readOnly, true)
+      assert.equal(dir.find(item => item.id === writeAutoTicket.id)?.readOnly, undefined)
+      return {
+        reason: "需跨层核验前台调度器隔离机制与 Worker MCP 工具能力边界，当前存在唯一匹配的活跃只读事项 T-RO-121，首轮直接接回。",
+        actions: [{
+          kind: "continue",
+          ticketId: roAutoTicket.id,
+          prompt: "只读核验：现有 OA 调度器与 Worker MCP 工具调用能力是否足以替代产品级规则存储，给出可核对代码证据，不改文件。",
+          acceptanceUpdate: "补充核验当前 OA 与 Worker 工具调用能力边界，确认能否不改产品仅靠现有工具替代，仍保持只读。",
+        }],
+      }
+    },
+  })
+  assert.equal(calls543, 1, "must hand off on FIRST decision without preliminary read round")
+  assert.equal(r543.actions[0]?.kind, "continue")
+  assert.equal(r543.actions[0]?.kind === "continue" && r543.actions[0].ticketId, roAutoTicket.id)
+  assert.ok(r543.actions[0]?.kind === "continue" && r543.actions[0].acceptanceUpdate)
+
+  // Verify end-to-end in SuperAgentService: continuing active readOnly ticket keeps readOnly=true, updates acceptance, creates no duplicate ticket, and never touches write ticket T-W-117.
+  const f = unitFixture()
+  const service = f.service()
+  await service.init()
+  t.after(() => service.close())
+  f.setRoute(async () => ({
+    reason: "initial read-only investigation",
+    actions: [{ kind: "create", title: roAutoTicket.title, scope: roAutoTicket.scope, prompt: "调查断点", readOnly: true }],
+  }))
+  await f.send(service, "init-ro-121", "查明自动化流程在哪里中断")
+  await until(() => f.store.get("alice")?.intents.find(i => i.messageId === "init-ro-121")?.phase === "sent", "initial T-RO-121 sent")
+  const initialSnap = await f.snap(service)
+  const liveRoId = initialSnap.tickets[0]!.id
+  const liveRoSessionId = initialSnap.tickets[0]!.sessionId!
+  assert.equal(initialSnap.tickets[0]!.readOnly, true)
+
+  f.setRoute(async () => ({
+    reason: "continue read-only investigation for capability boundary check",
+    actions: [{
+      kind: "continue",
+      ticketId: liveRoId,
+      prompt: "核验现有工具能力边界，仍保持只读。",
+      acceptanceUpdate: "补充核验 OA 与 Worker 工具调用能力边界，不修改任何文件。",
+    }],
+  }))
+  await f.send(service, "turn-543", msg543.text)
+  await until(() => f.store.get("alice")?.intents.find(i => i.messageId === "turn-543")?.phase === "sent", "turn-543 continuation sent")
+  const afterSnap = await f.snap(service)
+  assert.equal(afterSnap.tickets.length, 1, "continuing active readOnly ticket must not create a second ticket")
+  assert.equal(afterSnap.tickets[0]!.id, liveRoId)
+  assert.equal(afterSnap.tickets[0]!.sessionId, liveRoSessionId)
+  assert.equal(afterSnap.tickets[0]!.readOnly, true)
+  assert.match(afterSnap.tickets[0]!.latestAcceptance ?? "", /工具调用能力边界/u)
+})
+
+test("replay sample 2 ([505]-[513]): 3 consecutive foreground turns with multi-round lightweight reads stay in foreground, then [513] hands off immediately to active write ticket", async t => {
+  const writeRoutingTicket = replayTicket({
+    id: "T-W-115",
+    title: "实现 DeskFleet SA 只读调查分工与取证触顶交接",
+    scope: "目标：实现只读调查分工、双维度取证预算与安全重试。授权：修改源码、测试与文档。边界：不推送、不发布。",
+    sessionId: "sess-115",
+    summary: "已实现 readOnly: true 只读调查分工；为防止只读调查继承项目默认自动批准，创建与重试只读 Worker 时屏蔽了项目自动批准。",
+    updatedAt: "2026-12-01T15:40:00.000Z",
+  })
+  const roAutoTicket = replayTicket({
+    id: "T-RO-121",
+    title: "查明从需求到部署的自动化流程在哪里中断",
+    scope: "只读核对自动化流程断点，不改文件。",
+    readOnly: true,
+    sessionId: "sess-121",
+    updatedAt: "2026-12-01T15:55:32.573Z",
+  })
+  const roNamingTicket = replayTicket({
+    id: "T-RO-122",
+    title: "对照官方与实验室 Super Agent 的架构，为实验室功能命名",
+    scope: "只读分析官方与实验室源码并给命名建议，不改文件。",
+    readOnly: true,
+    sessionId: "sess-122",
+    updatedAt: "2026-12-01T15:57:35.120Z",
+  })
+  const archivedDesignTicket = replayTicket({
+    id: "T-ARCH-113",
+    title: "只读设计调查分工方案",
+    scope: "只读设计，不改代码。",
+    readOnly: true,
+    sessionId: "sess-113",
+    archiveState: "archived",
+    updatedAt: "2026-11-30T20:31:19.000Z",
+  })
+
+  const messages: StoredSuperMessage[] = [
+    { id: "worker:T-RO-121:27", role: "worker", workerEvent: "permission", ticketId: roAutoTicket.id, sessionId: "sess-121", text: "Allow · Run deskfleet_context", createdAt: "2026-12-01T15:57:21.966Z" },
+    { id: "worker:T-RO-122:28", role: "worker", workerEvent: "permission", ticketId: roNamingTicket.id, sessionId: "sess-122", text: "Allow · git status", createdAt: "2026-12-01T15:59:43.221Z" },
+  ]
+  const room = replayRoom([writeRoutingTicket, roAutoTicket, roNamingTicket, archivedDesignTicket], messages, roNamingTicket.id)
+
+  // Turn 1 [505]: surface "why did it pop up?" answered from existing ticket + session history + static file read across 2 lightweight read rounds.
+  const msg505: StoredSuperMessage = {
+    id: "msg-505",
+    role: "user",
+    text: "为什么工具授权选了自动授权还是会有授权请求弹出？这个自动授权和 YOLO 模式有什么区别？",
+    createdAt: "2026-12-01T16:01:49.784Z",
+  }
+  messages.push(msg505)
+  let calls505 = 0
+  const reads505: string[] = []
+  const r505 = await routeSuperMessage(replayContextFor(room, msg505), {
+    evidence: async req => {
+      reads505.push(req.kind)
+      if (req.kind === "ticket") return JSON.stringify(writeRoutingTicket)
+      if (req.kind === "history") return JSON.stringify({ messages: [{ role: "assistant", text: "只读 Worker 创建与重试均关闭自动批准，防止继承项目默认自动批准。" }] })
+      return JSON.stringify({ path: "apps/daemon/src/super-agent/worker.ts", firstLine: 66, text: "autoApproveNewWorker() sets yolo: true for normal workers" })
+    },
+    model: async packet => {
+      calls505++
+      const dir = packet.directory as Array<{ id: string }>
+      assert.equal(dir.some(item => item.id === archivedDesignTicket.id), false)
+      assert.equal((packet.recent as Array<{ role: string }>).some(m => m.role === "worker"), false)
+      if (calls505 === 1) {
+        return {
+          reason: "查 T-W-115 卡片与会话历史确认只读例外",
+          actions: [
+            { kind: "evidence", request: { kind: "ticket", ticketId: writeRoutingTicket.id } },
+            { kind: "evidence", request: { kind: "history", sessionId: "sess-115" } },
+          ],
+        }
+      }
+      if (calls505 === 2) {
+        return {
+          reason: "补充核对 worker.ts 自动批准与 YOLO 映射",
+          actions: [{ kind: "evidence", request: { kind: "read", workspaceId, rootIndex: 0, path: "apps/daemon/src/super-agent/worker.ts", line: 66 } }],
+        }
+      }
+      assert.equal((packet.evidence as unknown[]).length, 3)
+      return {
+        reason: "已有实现记录与静态读取足以直接答清默认值、YOLO 与只读例外，并标出反例边界。",
+        actions: [{ kind: "answer", text: "自动批准即新普通 Worker 默认 yolo: true（worker.ts:68）；当前 121/122 为只读调查，按 115 设计关闭自动批准。若弹窗来自普通非只读会话则属异常需另查。" }],
+      }
+    },
+  })
+  assert.equal(calls505, 3, "multi-round lightweight reads must be allowed in foreground")
+  assert.deepEqual(reads505, ["ticket", "history", "read"])
+  assert.equal(r505.actions[0]?.kind, "answer")
+  messages.push({ id: "msg-506", role: "assistant", sourceMessageId: msg505.id, text: r505.actions[0].text, createdAt: "2026-12-01T16:03:15.766Z" })
+
+  // Turn 2 [507]: explain design rationale of the read-only protection -> lightweight lookup -> foreground answer.
+  const msg507: StoredSuperMessage = {
+    id: "msg-507",
+    role: "user",
+    replyTo: "msg-506",
+    text: "「 为防止「只查原因」继承项目的自动批准」是为什么？详细解释一下",
+    createdAt: "2026-12-01T16:04:34.554Z",
+  }
+  messages.push(msg507)
+  let calls507 = 0
+  const r507 = await routeSuperMessage(replayContextFor(room, msg507), {
+    evidence: async () => JSON.stringify(writeRoutingTicket),
+    model: async () => {
+      calls507++
+      if (calls507 === 1) return { reason: "轻量核对 T-W-115 说明", actions: [{ kind: "evidence", request: { kind: "ticket", ticketId: writeRoutingTicket.id } }] }
+      return { reason: "设计原理解释，前台直答。", actions: [{ kind: "answer", text: "自动批准只决定是否跳过弹窗，不区分单个命令是否只读；关闭它是额外保护层。" }] }
+    },
+  })
+  assert.equal(r507.actions[0]?.kind, "answer")
+  messages.push({ id: "msg-508", role: "assistant", sourceMessageId: msg507.id, text: r507.actions[0].text, createdAt: "2026-12-01T16:05:21.357Z" })
+
+  // Turn 3 [509]: 3rd consecutive foreground turn with lightweight lookup -> still stays in foreground (no turn-count threshold!).
+  const msg509: StoredSuperMessage = {
+    id: "msg-509",
+    role: "user",
+    replyTo: "msg-508",
+    text: "我还是没懂为什么需要这层保护，去掉这层保护的代价是什么？能举个具体的 case 吗",
+    createdAt: "2026-12-01T16:07:05.967Z",
+  }
+  messages.push(msg509)
+  let calls509 = 0
+  const r509 = await routeSuperMessage(replayContextFor(room, msg509), {
+    evidence: async () => JSON.stringify({ path: "apps/daemon/src/super-agent/worker.ts", firstLine: 66, text: "readOnly skips yolo" }),
+    model: async () => {
+      calls509++
+      if (calls509 === 1) return { reason: "轻量复核 worker.ts 逻辑", actions: [{ kind: "evidence", request: { kind: "read", workspaceId, rootIndex: 0, path: "apps/daemon/src/super-agent/worker.ts", line: 66 } }] }
+      return { reason: "风险取舍与具体反例，无修改授权，连续第 3 轮仍留前台直答。", actions: [{ kind: "answer", text: "去掉这层保护后，若只读调查调用具副作用工具且只差弹窗拦截，可能提前放行；代价是普通查询不再被打断。" }] }
+    },
+  })
+  assert.equal(r509.actions[0]?.kind, "answer")
+  messages.push({ id: "msg-510", role: "assistant", sourceMessageId: msg509.id, text: r509.actions[0].text, createdAt: "2026-12-01T16:07:55.681Z" })
+
+  // Turn 4 [513]: explicit code edit instruction -> FIRST decision hands off directly to active write ticket T-W-115!
+  const msg513: StoredSuperMessage = {
+    id: "msg-513",
+    role: "user",
+    replyTo: "msg-510",
+    text: "那把这个改了吧。改成去掉这层保护。简单点，统一继承「自动批准」的设置。不要打补丁的修复，而是去掉不必要的逻辑。",
+    createdAt: "2026-12-01T16:19:10.825Z",
+  }
+  messages.push(msg513)
+  let calls513 = 0
+  const r513 = await routeSuperMessage(replayContextFor(room, msg513), {
+    model: async packet => {
+      calls513++
+      const dir = packet.directory as Array<{ id: string; readOnly?: boolean }>
+      assert.equal(dir.find(item => item.id === writeRoutingTicket.id)?.readOnly, undefined)
+      assert.equal(dir.some(item => item.id === archivedDesignTicket.id), false)
+      return {
+        reason: "用户明确授权删去只读 Worker 特判逻辑，活跃写事项 T-W-115 唯一拥有该交付物与分支，首轮直接接回。",
+        actions: [{
+          kind: "continue",
+          ticketId: writeRoutingTicket.id,
+          prompt: "去掉只读 Worker 屏蔽自动批准的特判逻辑，统一继承项目自动批准设置，不打补丁，更新测试。",
+          acceptanceUpdate: "只读 Worker 统一继承项目自动批准设置，去掉额外屏蔽逻辑并回归测试。",
+        }],
+      }
+    },
+  })
+  assert.equal(calls513, 1, "write handoff must not require a preliminary read round")
+  assert.equal(r513.actions[0]?.kind, "continue")
+  assert.equal(r513.actions[0]?.kind === "continue" && r513.actions[0].ticketId, writeRoutingTicket.id)
+
+  // Verify end-to-end in SuperAgentService: continuing active write ticket preserves write authority (readOnly=undefined), reuses session, updates acceptance.
+  const f = unitFixture()
+  const service = f.service()
+  await service.init()
+  t.after(() => service.close())
+  f.setRoute(async () => ({
+    reason: "initial write ticket",
+    actions: [{ kind: "create", title: writeRoutingTicket.title, scope: writeRoutingTicket.scope, prompt: "实现只读路由分工" }],
+  }))
+  await f.send(service, "init-w-115", "实现只读调查分工")
+  await until(() => f.store.get("alice")?.intents.find(i => i.messageId === "init-w-115")?.phase === "sent", "initial T-W-115 sent")
+  const liveWriteId = (await f.snap(service)).tickets[0]!.id
+  const liveWriteSessionId = (await f.snap(service)).tickets[0]!.sessionId!
+
+  f.setRoute(async () => ({
+    reason: "continue write ticket to remove extra guard",
+    actions: [{
+      kind: "continue",
+      ticketId: liveWriteId,
+      prompt: "去掉只读 Worker 屏蔽自动批准的额外逻辑，统一继承项目自动批准设置。",
+      acceptanceUpdate: "只读 Worker 统一继承项目自动批准设置，去掉不必要的特判逻辑。",
+    }],
+  }))
+  await f.send(service, "turn-513", msg513.text)
+  await until(() => f.store.get("alice")?.intents.find(i => i.messageId === "turn-513")?.phase === "sent", "turn-513 continuation sent")
+  const afterSnap = await f.snap(service)
+  assert.equal(afterSnap.tickets.length, 1)
+  assert.equal(afterSnap.tickets[0]!.id, liveWriteId)
+  assert.equal(afterSnap.tickets[0]!.sessionId, liveWriteSessionId)
+  assert.equal(afterSnap.tickets[0]!.readOnly, undefined)
+  assert.match(afterSnap.tickets[0]!.latestAcceptance ?? "", /统一继承项目自动批准设置/u)
+})
+
+test("replay sample 3 ([516]-[528]): 4 foreground fusion/naming turns + interleaved [517] write continuation, then [527] crosses readOnly->write boundary and creates a NEW referenced write ticket", async t => {
+  const roNamingTicket = replayTicket({
+    id: "T-RO-122",
+    title: "对照官方与实验室 Super Agent 的架构，为实验室功能命名",
+    scope: "目标：解释两种 Super Agent 的职责差异，为实验室功能推荐一个名称。授权：只读分析实验室实现和可核对的官方源码。边界：只提命名建议，不改代码、界面、配置或文档。",
+    readOnly: true,
+    sessionId: "sess-122",
+    summary: "官方支持团队内多段独立 Super Agent 对话并区分普通执行会话；实验室项目主对话与事项台账为本地分支独有。本次为只读源码分析，未修改任何文件。",
+    updatedAt: "2026-12-01T16:09:49.116Z",
+  })
+  const writeRoutingTicket = replayTicket({
+    id: "T-W-115",
+    title: "实现 DeskFleet SA 只读调查分工与取证触顶交接",
+    scope: "授权：修改源码、测试、文档并本地提交分支。",
+    sessionId: "sess-115",
+    summary: "已去掉只读 Worker 屏蔽自动批准的特判逻辑，等待核对验证并提交分支。",
+    updatedAt: "2026-12-01T16:26:18.000Z",
+  })
+  const archivedLabsTicket = replayTicket({
+    id: "T-ARCH-106",
+    title: "将 Super Agent 设置移入一级菜单「实验室」",
+    scope: "修改设置菜单结构。",
+    sessionId: "sess-106",
+    archiveState: "archived",
+    updatedAt: "2026-12-01T09:02:11.000Z",
+  })
+  const archivedStoppedDefaults = replayTicket({
+    id: "T-ARCH-102",
+    title: "为新会话设置默认权限",
+    scope: "修改新会话默认权限设置。",
+    sessionId: "sess-102",
+    status: "stopped",
+    archiveState: "archived",
+    updatedAt: "2026-11-29T18:39:42.000Z",
+  })
+  const unrelatedActiveWrite = replayTicket({
+    id: "T-W-114",
+    title: "修复已归档 Worker 仍让侧栏显示执行中的问题",
+    scope: "修改侧栏转圈状态判断与测试。",
+    sessionId: "sess-114",
+    updatedAt: "2026-12-01T15:00:00.000Z",
+  })
+
+  const messages: StoredSuperMessage[] = [
+    {
+      id: "worker:T-RO-122:583",
+      role: "worker",
+      workerEvent: "result",
+      ticketId: roNamingTicket.id,
+      sessionId: "sess-122",
+      text: "官方支持多段团队级 Super Agent 对话（apps/server/src/cloud_agent/mod.rs:210-365），与普通执行会话区分；实验室项目主对话为本地独有。",
+      createdAt: "2026-12-01T16:09:49.116Z",
+    },
+    {
+      id: "worker:T-W-115:1404",
+      role: "worker",
+      workerEvent: "result",
+      ticketId: writeRoutingTicket.id,
+      sessionId: "sess-115",
+      text: "已完成修改并准备就绪，请确认是否查看验证后提交分支。",
+      createdAt: "2026-12-01T16:26:18.000Z",
+    },
+  ]
+  const room = replayRoom([roNamingTicket, writeRoutingTicket, archivedLabsTicket, archivedStoppedDefaults, unrelatedActiveWrite], messages, roNamingTicket.id)
+
+  // Main turn 1 [516]: calibrate 3 facts from T-RO-122 report + discuss fusion -> foreground answer.
+  const msg516: StoredSuperMessage = {
+    id: "msg-516",
+    role: "user",
+    replyTo: "worker:T-RO-122:583",
+    text: "那能否融合呢？目前官方是不管是否打开开关都会有且只有一个 super agent 会话对吧？然后其余的新建会话都是按照旧的单层 session 的逻辑使用？官方版目前也兼容了项目的 super agent 的逻辑对吧，只不过没有放到实验室里。能否用一个让用户更好理解的方式来去融合？",
+    createdAt: "2026-12-01T16:29:33.028Z",
+  }
+  messages.push(msg516)
+  let calls516 = 0
+  const r516 = await routeSuperMessage(replayContextFor(room, msg516), {
+    evidence: async req => {
+      assert.equal(req.kind, "history")
+      assert.equal(req.sessionId, "sess-122")
+      return JSON.stringify({
+        messages: [{ role: "assistant", text: "官方 apps/server/src/cloud_agent/mod.rs:210-365 支持团队内多段 SA 对话；实验室项目主对话为分支独有。" }],
+      })
+    },
+    model: async packet => {
+      calls516++
+      assert.equal((packet.quote as { ticketId?: string } | undefined)?.ticketId, roNamingTicket.id)
+      if (calls516 === 1) return { reason: "读取 122 完整只读报告以校准 3 项现状", actions: [{ kind: "evidence", request: { kind: "history", sessionId: "sess-122" } }] }
+      return { reason: "3 项现状已落在 122 报告内，诉求为入口融合方案讨论，前台直答。", actions: [{ kind: "answer", text: "可以融合入口；先校准 3 项现状（依据 122 对官方源码的核对）。" }] }
+    },
+  })
+  assert.equal(r516.actions[0]?.kind, "answer")
+
+  // Interleaved [517]: quotes T-W-115 result while T-W-115 is still active -> continues T-W-115 without interfering with the naming thread!
+  const msg517: StoredSuperMessage = {
+    id: "msg-517",
+    role: "user",
+    replyTo: "worker:T-W-115:1404",
+    text: "你直接查看并验证，通过后提交分支",
+    createdAt: "2026-12-01T16:30:28.496Z",
+  }
+  messages.push(msg517)
+  let calls517 = 0
+  const r517 = await routeSuperMessage(replayContextFor(room, msg517), {
+    model: async packet => {
+      calls517++
+      assert.equal((packet.quote as { ticketId?: string } | undefined)?.ticketId, writeRoutingTicket.id)
+      return {
+        reason: "明确引用活跃写事项 T-W-115 的分支并授权验证及本地提交，直接接回 T-W-115。",
+        actions: [{ kind: "continue", ticketId: writeRoutingTicket.id, prompt: "直接查看并验证改动，通过后本地提交分支。" }],
+      }
+    },
+  })
+  assert.equal(calls517, 1)
+  assert.equal(r517.actions[0]?.kind, "continue")
+  assert.equal(r517.actions[0]?.kind === "continue" && r517.actions[0].ticketId, writeRoutingTicket.id)
+  messages.push({ id: "msg-518", role: "assistant", kind: "dispatch", sourceMessageId: msg517.id, ticketId: writeRoutingTicket.id, text: writeRoutingTicket.title, createdAt: "2026-12-01T16:30:50.917Z" })
+  messages.push({ id: "msg-519", role: "worker", workerEvent: "result", sourceMessageId: msg517.id, ticketId: writeRoutingTicket.id, sessionId: "sess-115", text: "已完成本地提交。", createdAt: "2026-12-01T16:34:05.846Z" })
+
+  // Mirror real timeline: T-W-115 is archived at 16:38:16Z before [520]-[527].
+  writeRoutingTicket.archiveState = "archived"
+  messages.push({ id: "msg-520", role: "assistant", sourceMessageId: msg516.id, text: r516.actions[0].text, createdAt: "2026-12-01T16:39:45.107Z" })
+
+  // Main turns 2-4 ([521], [523], [525]): 3 consecutive pure naming turns -> all stay in foreground (4 foreground turns total, no turn-count handoff).
+  const namingTurns: Array<{ id: string; replyTo: string; text: string; replyId: string; replyText: string; at: string; replyAt: string }> = [
+    {
+      id: "msg-521", replyTo: "msg-520", text: "实验室开关的改叫 owner agent 是否合适？",
+      replyId: "msg-522", replyText: "建议开关叫「启用项目事项跟进」，不建议直接叫 Owner Agent。",
+      at: "2026-12-01T16:44:27.826Z", replyAt: "2026-12-01T16:44:54.714Z",
+    },
+    {
+      id: "msg-523", replyTo: "msg-522", text: "这个名字「启用项目事项跟进」，用户很难理解。或者叫「project owner」「project agent」？",
+      replyId: "msg-524", replyText: "相比 Project Owner，更推荐「项目助手」（Project Agent）。",
+      at: "2026-12-01T16:47:37.947Z", replyAt: "2026-12-01T16:47:53.961Z",
+    },
+    {
+      id: "msg-525", replyTo: "msg-524", text: "沿着这个思路，有没有其他名称更好？",
+      replyId: "msg-526", replyText: "候选包括「项目助手」「项目搭档」「项目协调员」。",
+      at: "2026-12-01T16:48:24.371Z", replyAt: "2026-12-01T16:48:55.192Z",
+    },
+  ]
+  for (const turn of namingTurns) {
+    const userMsg: StoredSuperMessage = { id: turn.id, role: "user", replyTo: turn.replyTo, text: turn.text, createdAt: turn.at }
+    messages.push(userMsg)
+    const routed = await routeSuperMessage(replayContextFor(room, userMsg), {
+      model: async () => ({ reason: "纯命名与文案推敲，无代码核验或修改授权，留前台直答。", actions: [{ kind: "answer", text: turn.replyText }] }),
+    })
+    assert.equal(routed.actions[0]?.kind, "answer")
+    messages.push({ id: turn.replyId, role: "assistant", sourceMessageId: turn.id, text: turn.replyText, createdAt: turn.replyAt })
+  }
+
+  // Main turn 5 [527]: explicit write authorization for UI copy rename -> source T-RO-122 is active but readOnly=true, archived 106/115 excluded -> FIRST decision creates a NEW write ticket referencing T-RO-122!
+  const msg527: StoredSuperMessage = {
+    id: "msg-527",
+    role: "user",
+    replyTo: "msg-526",
+    text: "不必考虑功能融合了。super agent 的定位就留给团队间协作。实验室的功能改名叫：「在项目中使用Owner Agent」，以及其他设置的文案也都按照owner agent 修改。",
+    createdAt: "2026-12-01T17:01:22.535Z",
+  }
+  messages.push(msg527)
+  let calls527 = 0
+  const r527 = await routeSuperMessage(replayContextFor(room, msg527), {
+    model: async packet => {
+      calls527++
+      const dir = packet.directory as Array<{ id: string; readOnly?: boolean }>
+      assert.equal(dir.find(item => item.id === roNamingTicket.id)?.readOnly, true)
+      assert.equal(dir.some(item => item.id === archivedLabsTicket.id), false, "archived 106 must not be visible")
+      assert.equal(dir.some(item => item.id === writeRoutingTicket.id), false, "archived 115 must not be visible")
+      assert.equal(dir.some(item => item.id === archivedStoppedDefaults.id), false, "stopped/archived 102 must not be visible")
+      return {
+        reason: "用户已确定命名并下达设置文案写入授权；源事项 T-RO-122 虽仍活跃但严格只读，且无其他匹配目标的活跃写事项，首轮另建写事项并引用 T-RO-122。",
+        actions: [{
+          kind: "create",
+          title: "将项目级助手的设置文案统一为 Owner Agent",
+          scope: "目标：在设置中区分项目级 Owner Agent 与团队协作的 Super Agent。授权：修改实验室开关、相关设置文案、翻译及文案测试。边界：不融合功能，不改开关行为或团队入口。",
+          prompt: "将实验室开关中文标题改为「在项目中使用Owner Agent」，其他指代项目级助手的设置文案统一改为 Owner Agent，团队协作保留 Super Agent，不融合功能。",
+          ticketId: roNamingTicket.id,
+          sourceDiscussionMessageIds: ["msg-525", "msg-526"],
+        }],
+      }
+    },
+  })
+  assert.equal(calls527, 1, "write authorization handoff must occur on FIRST decision")
+  assert.equal(r527.actions[0]?.kind, "create")
+  assert.equal(r527.actions[0]?.kind === "create" && r527.actions[0].readOnly, undefined)
+  assert.equal(r527.actions[0]?.kind === "create" && r527.actions[0].ticketId, roNamingTicket.id)
+
+  // Verify end-to-end in SuperAgentService: creating a referenced write ticket leaves T-RO-122 untouched & readOnly=true, and spawns a fresh write ticket & session with referenceTicketId!
+  const f = unitFixture()
+  const service = f.service()
+  await service.init()
+  t.after(() => service.close())
+  f.setRoute(async () => ({
+    reason: "initial read-only naming analysis",
+    actions: [{ kind: "create", title: roNamingTicket.title, scope: roNamingTicket.scope, prompt: "只读对照命名", readOnly: true }],
+  }))
+  await f.send(service, "init-ro-122", "对照两种 Super Agent 架构并给命名建议")
+  await until(() => f.store.get("alice")?.intents.find(i => i.messageId === "init-ro-122")?.phase === "sent", "initial T-RO-122 sent")
+  const liveRo122 = (await f.snap(service)).tickets[0]!
+  assert.equal(liveRo122.readOnly, true)
+
+  f.setRoute(async () => ({
+    reason: "cross readOnly->write boundary: create new write ticket referencing readOnly analysis",
+    actions: [{
+      kind: "create",
+      title: "将项目级助手的设置文案统一为 Owner Agent",
+      scope: "修改实验室开关与设置文案为 Owner Agent，不融合功能。",
+      prompt: msg527.text,
+      ticketId: liveRo122.id,
+    }],
+  }))
+  await f.send(service, "turn-527", msg527.text)
+  await until(() => f.store.get("alice")?.intents.find(i => i.messageId === "turn-527")?.phase === "sent", "turn-527 new write ticket sent")
+  const afterSnap = await f.snap(service)
+  assert.equal(afterSnap.tickets.length, 2, "must create a separate write ticket instead of continuing readOnly ticket")
+  const originalRo = afterSnap.tickets.find(tk => tk.id === liveRo122.id)!
+  const createdWrite = afterSnap.tickets.find(tk => tk.id !== liveRo122.id)!
+  assert.equal(originalRo.readOnly, true)
+  assert.equal(createdWrite.readOnly, undefined)
+  assert.equal(createdWrite.referenceTicketId, liveRo122.id)
+  assert.notEqual(createdWrite.sessionId, originalRo.sessionId)
 })

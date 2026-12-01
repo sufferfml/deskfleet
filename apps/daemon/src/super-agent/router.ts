@@ -426,7 +426,7 @@ export async function routeSuperMessage(ctx: SuperRouteContext, options: SuperRo
       if (!allEvidenceActions && data.actions.length > 6) throw new Error("Expected 1–6 routing actions")
       if (allEvidenceActions && data.actions.length > MAX_EVIDENCE_ITEMS) {
         if (evidenceBudget.exhausted) {
-          throw new Error(`Evidence budget exhausted (${evidenceRounds}/${MAX_EVIDENCE_ROUNDS} rounds, ${evidence.length}/${MAX_EVIDENCE_ITEMS} items). Make a final decision now: answer directly, dispatch a Worker with the collected evidence and remaining leads, or clarify only if user-only information is missing.`)
+          throw new Error(`Evidence budget exhausted (${evidenceRounds}/${MAX_EVIDENCE_ROUNDS} rounds, ${evidence.length}/${MAX_EVIDENCE_ITEMS} items). Make a final decision now: answer directly only if verified evidence suffices without unverified assumptions; otherwise hand off to a read-only Worker (continue a single matching active readOnly ticket or create a new readOnly=true ticket) with the collected evidence and remaining leads, or clarify only if user-only information is missing.`)
         }
         throw new Error(`Requested ${data.actions.length} evidence reads, but only ${evidenceBudget.remainingItems} ${evidenceBudget.remainingItems === 1 ? "read remains" : "reads remain"} (${evidence.length}/${MAX_EVIDENCE_ITEMS} used; 0 items were read and no quota was deducted). Reduce this request to at most ${evidenceBudget.remainingItems} ${evidenceBudget.remainingItems === 1 ? "item" : "items"} or make a final decision directly.`)
       }
@@ -446,7 +446,7 @@ export async function routeSuperMessage(ctx: SuperRouteContext, options: SuperRo
       }
       if (reads.length !== actions.length) throw new Error("Read evidence separately from final actions")
       if (evidenceBudget.exhausted) {
-        throw new Error(`Evidence budget exhausted (${evidenceRounds}/${MAX_EVIDENCE_ROUNDS} rounds, ${evidence.length}/${MAX_EVIDENCE_ITEMS} items). Make a final decision now: answer directly, dispatch a Worker with the collected evidence and remaining leads, or clarify only if user-only information is missing.`)
+        throw new Error(`Evidence budget exhausted (${evidenceRounds}/${MAX_EVIDENCE_ROUNDS} rounds, ${evidence.length}/${MAX_EVIDENCE_ITEMS} items). Make a final decision now: answer directly only if verified evidence suffices without unverified assumptions; otherwise hand off to a read-only Worker (continue a single matching active readOnly ticket or create a new readOnly=true ticket) with the collected evidence and remaining leads, or clarify only if user-only information is missing.`)
       }
       if (reads.length > evidenceBudget.remainingItems) {
         throw new Error(`Requested ${reads.length} evidence reads, but only ${evidenceBudget.remainingItems} ${evidenceBudget.remainingItems === 1 ? "read remains" : "reads remain"} (${evidence.length}/${MAX_EVIDENCE_ITEMS} used; 0 items were read and no quota was deducted). Reduce this request to at most ${evidenceBudget.remainingItems} ${evidenceBudget.remainingItems === 1 ? "item" : "items"} or make a final decision directly.`)
