@@ -8,7 +8,7 @@ export function desktopDisplayName(): string {
 
 function updateMenuLabels(menu: Menu, displayName: string): void {
   for (const item of menu.items) {
-    if (item.label) item.label = item.label.replace(/\bdeskfleet(?: workspace agent| sa(?: preview)?)?\b/gi, displayName)
+    if (item.label) item.label = item.label.replace(/\bdeskfleet(?: workspace agent| sa)?\b/gi, displayName)
     if (item.submenu) updateMenuLabels(item.submenu, displayName)
   }
 }

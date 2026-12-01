@@ -13,7 +13,6 @@ it.each([
   { name: "DeskFleet Workspace Agent", packaged: true, configured: "", expected: "https://deskfleet.yetanother.ai" },
   { name: "DeskFleet Workspace Agent", packaged: true, configured: "https://deskfleet.example.org", expected: "https://deskfleet.example.org" },
   { name: "DeskFleet Workspace Agent", packaged: false, configured: undefined, expected: "http://localhost:8080" },
-  { name: "DeskFleet SA Preview", packaged: true, configured: undefined, expected: "https://deskfleet.yetanother.ai" },
   { name: "deskfleet", packaged: true, configured: undefined, expected: "http://localhost:8080" },
 ])("resolves the backend for $name (packaged=$packaged, override=$configured)", async ({ name, packaged, configured, expected }) => {
   app.name = name

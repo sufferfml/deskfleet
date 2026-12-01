@@ -83,9 +83,9 @@ test("development installs disabled IPC without importing or creating the update
   expect(handle).toHaveBeenCalledWith(UPDATES_CHANNEL, expect.any(Function))
 })
 
-test.each(["DeskFleet Workspace Agent", "DeskFleet SA Preview"])("%s keeps upstream updates disabled", async name => {
+test("SA keeps upstream updates disabled", async () => {
   app.isPackaged = true
-  app.getName.mockReturnValue(name)
+  app.getName.mockReturnValue("DeskFleet Workspace Agent")
   expect(resolveDesktopInstallSource()).toBe("development")
   await installUpdates(lifecycle(), async () => {})
   expect(loadUpdater).not.toHaveBeenCalled()

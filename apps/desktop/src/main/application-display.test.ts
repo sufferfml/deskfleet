@@ -49,18 +49,15 @@ test("packaging display name stays separate from the existing secure-storage ide
   expect(variant).toMatch(/^  productName: DeskFleet Workspace Agent$/mu)
 })
 
-test.each([
-  ["DeskFleet Workspace Agent", "DeskFleet SA"],
-  ["DeskFleet SA Preview", "DeskFleet SA Preview"],
-])("the %s variant displays %s in the native menus and keeps its runtime name", (name, displayName) => {
+test("SA displays its product name in the native menus and keeps its runtime name", () => {
   const original = app.name
   try {
-    app.name = name
+    app.name = "DeskFleet Workspace Agent"
     menu.items[0]!.label = app.name
     configureApplicationDisplay()
-    expect(menu.items[0]?.label).toBe(displayName)
-    expect(setAboutPanelOptions).toHaveBeenCalledWith(expect.objectContaining({ applicationName: displayName }))
-    expect(app.name).toBe(name)
+    expect(menu.items[0]?.label).toBe("DeskFleet SA")
+    expect(setAboutPanelOptions).toHaveBeenCalledWith(expect.objectContaining({ applicationName: "DeskFleet SA" }))
+    expect(app.name).toBe("DeskFleet Workspace Agent")
   } finally {
     app.name = original
   }
