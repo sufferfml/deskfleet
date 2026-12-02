@@ -797,7 +797,17 @@ mise run desktop:smoke-catalog  # built renderer CRUD, SQLite persistence, and d
 mise run desktop:smoke-agent  # conversation, backlog, steering, permissions, and restart recovery
 mise run desktop:smoke-startup  # client, daemon, and bundled adapter entry-point routing
 mise run desktop:smoke-local-agent  # Settings toggle, hosted daemon lifetime, and standalone reuse
+mise run accept:mac -- --non-interactive --json  # standalone Mac acceptance (checks, desktop build, isolated Electron window checks, gated external updater)
 ```
+
+For DeskFleet SA self-update on macOS, `scripts/mac-sa-updater.ts` runs outside
+the Electron app after the daemon drains active tasks across all projects. It
+requires explicit target authorization (`--authorized`), verifies target Mac
+identity, personal DeskFleet SA bundle ID (`io.github.yet-another-ai.deskfleet.workspace-agent`
+on the `stable` channel, refusing official `deskfleet.app` and retired SA Preview),
+channel, and strict `codesign`, creates a verified backup, waits for normal
+graceful quit, atomically replaces the bundle, relaunches from the installed
+path, and automatically rolls back on post-launch health-check failure.
 
 The catalog smoke uses an isolated daemon database and Electron profiles. It
 drives the production Vapor Workspace form, folder picker, and preload, changes the default by

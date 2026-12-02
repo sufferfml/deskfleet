@@ -29,7 +29,8 @@ restated native records in `@deskfleet/protocol`.
 | `terminals/` | Terminal sessions, history, shell integration, images, and their channel |
 | `files/` | File service, uploads, directory listing, and the files channel |
 | `mcp/` | Daemon MCP dispatch, configured MCP servers, and remote MCP calls |
-| `schedules/` | Scheduled tasks |
+| `schedules/` | Scheduled tasks (pauses new launches during SA self-update drain) |
+| `super-agent/` | Personal workspace Super Agent front desk, ticket routing, proactive follow-up, shared `automation` delivery orchestration (per-workspace defaults, candidate snapshot locking, independent read-only Codex review, bounded shared fix rounds, self-update drain), and evidence projection |
 | `desktop/` | Desktop capabilities, permissions, and input |
 
 Tests sit next to the module they cover; shared ACP and MCP fixtures live in

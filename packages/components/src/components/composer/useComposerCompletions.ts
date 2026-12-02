@@ -2,6 +2,7 @@ import { useDebounceFn } from "@vueuse/core"
 import { computed, nextTick, onScopeDispose, ref, watch, type Ref } from "vue"
 import { useI18n } from "vue-i18n"
 import { adhdSkillName } from "@deskfleet/protocol/adhd-command"
+import { automationSkillName } from "@deskfleet/protocol/automation-command"
 import type { AgentConfiguration } from "@deskfleet/client/agent-configuration"
 import { composerTrigger, reconcileComposerMentions, validComposerMentions, type ComposerMention } from "../../services/composer-mentions.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
@@ -45,6 +46,7 @@ export function useComposerCompletions(options: {
   let discoveryKey = ""
   let discovery: Promise<void> | undefined
   const supportsAdhd = computed(() => options.workspace?.()?.supportsAdhdSkill ?? options.configuration.value?.supportsAdhdSkill)
+  const supportsAutomation = computed(() => options.workspace?.()?.supportsAutomationSkill ?? options.configuration.value?.supportsAutomationSkill)
   const targetKey = computed(() => {
     const workspace = options.workspace?.()
     if (workspace) return workspace.key
@@ -67,10 +69,17 @@ export function useComposerCompletions(options: {
     if (current.kind === "reference") return references.value
     const configuration = options.configuration.value
     const query = current.query.toLocaleLowerCase()
-    const offerAdhd = supportsAdhd.value && !options.draft.value.slice(0, current.start).trim() && adhdSkillName.includes(query)
-    const token = (current.kind === "command" ? "/" : "$") + adhdSkillName
-    const builtIn: ComposerCandidate[] = offerAdhd ? [{ key: "deskfleet:i-have-adhd", kind: current.kind, name: token, token, builtIn: true, description: t("composer.completions.adhdSkill") }] : []
-    const matches = (name: string) => name.toLowerCase().includes(query) && !(offerAdhd && name.toLowerCase() === adhdSkillName)
+    const atLeading = !options.draft.value.slice(0, current.start).trim()
+    const offerAdhd = supportsAdhd.value && atLeading && adhdSkillName.includes(query)
+    const offerAutomation = supportsAutomation.value && atLeading && automationSkillName.includes(query)
+    const prefix = current.kind === "command" ? "/" : "$"
+    const builtIn: ComposerCandidate[] = [
+      ...(offerAdhd ? [{ key: "deskfleet:i-have-adhd", kind: current.kind, name: prefix + adhdSkillName, token: prefix + adhdSkillName, builtIn: true, description: t("composer.completions.adhdSkill") }] : []),
+      ...(offerAutomation ? [{ key: "deskfleet:automation", kind: current.kind, name: prefix + automationSkillName, token: prefix + automationSkillName, builtIn: true, description: t("composer.completions.automationSkill") }] : []),
+    ]
+    const matches = (name: string) => name.toLowerCase().includes(query)
+      && !(offerAdhd && name.toLowerCase() === adhdSkillName)
+      && !(offerAutomation && name.toLowerCase() === automationSkillName)
     if (current.kind === "command") return [...builtIn, ...(configuration?.commands ?? []).filter(command => matches(command.name)).map(command => ({
       key: `command:${command.name}`, kind: "command" as const, name: `/${command.name}`, description: [command.description, command.inputHint].filter(Boolean).join(" · "), token: `/${command.name}`,
     }))]
@@ -109,7 +118,7 @@ export function useComposerCompletions(options: {
     const current = trigger.value
     if (!current) { loading.value = false; discoveryKey = ""; discovery = undefined; return }
     if (current.kind === "reference") { discoveryKey = ""; discovery = undefined; loading.value = true; void search(request); return }
-    if (candidates.value.some(candidate => candidate.builtIn) && ["adhd", adhdSkillName].includes(current.query.toLowerCase())) {
+    if (candidates.value.some(candidate => candidate.builtIn) && ["adhd", adhdSkillName, "auto", automationSkillName].includes(current.query.toLowerCase())) {
       loading.value = false
       return
     }

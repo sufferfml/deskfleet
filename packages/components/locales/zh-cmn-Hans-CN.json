@@ -1335,6 +1335,7 @@
       "keyboard": "↑↓ 选择 · Enter 或 Tab 插入 · Esc 关闭",
       "remove": "移除引用 {name}",
       "adhdSkill": "本对话先给可执行的下一步，再分步说明。所有项目和 Agent 均可使用。",
+      "automationSkill": "启动工作区自动化交付（快照锁定、项目检查、只读 Codex 审查、有限轮修复、Mac 验收与原事项证据回写）。",
       "adhdMode": {
         "enabled": "已为当前对话开启 ADHD 模式。发送 stop adhd mode 可关闭。",
         "disabled": "已关闭当前对话的 ADHD 模式。"

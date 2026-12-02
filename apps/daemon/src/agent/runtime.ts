@@ -20,6 +20,7 @@ import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 import { subagentNotification } from "@deskfleet/protocol/agent-session-scope"
 import { adhdCommand } from "@deskfleet/protocol/adhd-command"
 import { workerReplyPrompt } from "./adhd-skill.ts"
+import { workerAutomationPrompt } from "./automation-skill.ts"
 import { prepareWorktreeBranchPrompt, providerPromptContent } from "../worktrees/branch-naming.ts"
 
 export type ResolveAgentProvider = (providerId: string) => { provider: AgentProvider; config: AgentConfig }
@@ -643,7 +644,7 @@ export class AgentRuntime {
         if (snapshot.turns.find(turn => turn.id === active.turn.id)?.state === "cancelling") return
         const input = this.#claim(snapshot, inputId, command, true)
         await this.journal.commit(snapshot, { inputs: [input], command, events: [this.journal.event(this.sessionId, "input", input)] })
-        return workerReplyPrompt(input.content, snapshot)
+        return workerAutomationPrompt(workerReplyPrompt(input.content, snapshot))
       })
       if (!styledContent) {
         // A stop was committed before this steer could join. Use the normal inactive-turn fallback.
@@ -704,7 +705,7 @@ export class AgentRuntime {
       await this.journal.commit(snapshot, { inputs: [input], turns: [turn], command, events: [
         this.journal.event(this.sessionId, "input", input), this.journal.event(this.sessionId, "turn", turn),
       ] })
-      return workerReplyPrompt(input.content, snapshot)
+      return workerAutomationPrompt(workerReplyPrompt(input.content, snapshot))
     })
     const session = await this.journal.session(this.sessionId)
     if (session.archiveState !== "active" || !this.running || this.#connection !== connection) {

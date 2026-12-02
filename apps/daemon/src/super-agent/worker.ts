@@ -1,4 +1,5 @@
 import { adhdReplyMarker } from "@deskfleet/protocol/adhd-command"
+import { automationDispatchMarker } from "@deskfleet/protocol/automation-command"
 import type { AgentActor, AgentCommand, AgentElicitation, AgentEvent, AgentInput, AgentPermission, AgentReceipt, AgentRun, AgentSessionRecord, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
 import type { SuperFeedbackItem, SuperFeedbackProcessBranch, SuperMessage, SuperWorkerRequest } from "@deskfleet/protocol/super-agent"
 import { requireWorkerCommand } from "./command.ts"
@@ -132,10 +133,14 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
         ? await workers.handle("_deskfleet/composer/resolve", { sessionId, references: operation.references }, actor) as AgentInput["content"] : []
       const attachments = operation.attachmentKeys?.length ? await ctx.loadAttachments(operation.attachmentKeys) : []
       if (ctx.suspended?.() || ctx.current()?.stop || ctx.current()?.phase === "withdrawn") return
+      const meta: Record<string, unknown> = {
+        ...(operation.adhdEnabled && { [adhdReplyMarker]: true }),
+        ...(operation.automationDispatch && { [automationDispatchMarker]: true }),
+        ...(boundInvocation && { "deskfleet/composerProvider": operation.provider }),
+      }
       result = await workers.handle("_deskfleet/input/submit", {
         sessionId, operationId: operation.submitId, content: [...attachments, { type: "text", text: operation.prompt,
-          ...(operation.adhdEnabled && { _meta: { [adhdReplyMarker]: true } }),
-          ...(boundInvocation && { _meta: { "deskfleet/composerProvider": operation.provider } }) }, ...references],
+          ...(Object.keys(meta).length ? { _meta: meta } : {}) }, ...references],
         delivery: operation.operation === "steer" ? "steer" : "backlog",
         ...(operation.operation === "steer" ? { turnId: operation.turnId } : {}),
       }, actor) as AgentReceipt

@@ -12,6 +12,7 @@ export interface WorkspaceCommandMenu {
   configuration: AgentConfiguration | null
   supportsMentions: boolean
   supportsAdhdSkill?: boolean
+  supportsAutomationSkill?: boolean
   referenceScope?: ComposerReferenceScope
   discover(): Promise<void>
   select(kind: "command" | "skill", name: string): void
@@ -61,7 +62,7 @@ export function useWorkspaceCommands(snapshot: Ref<SuperSnapshot | undefined>, r
     if (!name || catalog.commands?.some(item => item.name === name)) return { ...target.value, provider: catalog.provider.id }
   }
   const menu = computed<WorkspaceCommandMenu>(() => ({
-    key: key.value, configuration: configuration.value, discover, supportsMentions: !!snapshot.value?.supportsComposerMentions, supportsAdhdSkill: !!snapshot.value?.supportsAdhdSkill,
+    key: key.value, configuration: configuration.value, discover, supportsMentions: !!snapshot.value?.supportsComposerMentions, supportsAdhdSkill: !!snapshot.value?.supportsAdhdSkill, supportsAutomationSkill: !!snapshot.value?.supportsAutomationSkill,
     referenceScope: snapshot.value?.workspaceId ? { workspaceId: snapshot.value.workspaceId }
       : target.value?.sessionId ? { sessionId: target.value.sessionId } : undefined,
     select(kind, name) { const current = owner(kind === "command" ? name : undefined); if (current) select(kind, name, current) },

@@ -27,6 +27,7 @@ execFileSync("bun", [
   "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig",
   "--define", `DESKFLEET_TARGET_MACOS_X64=${macIntel}`,
   "--define", `__DESKFLEET_ADHD_SKILL__=${JSON.stringify(readFileSync(join(root, ".agents/skills/i-have-adhd/SKILL.md"), "utf8"))}`,
+  "--define", `__DESKFLEET_AUTOMATION_SKILL__=${JSON.stringify(readFileSync(join(root, "skills/automation/SKILL.md"), "utf8"))}`,
   ...(macIntel ? ["--target=bun-darwin-x64-baseline"] : []),
   "--outfile", executable,
 ], { cwd: root, stdio: "inherit" })
