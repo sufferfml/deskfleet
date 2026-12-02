@@ -28,6 +28,8 @@ interface Dependencies {
   isSubscribed?: (scheduleId: string, ownerUserId?: string) => boolean
   /** Optional predicate identifying owners with global schedule takeover enabled so new creates emit a private event. */
   shouldEmitCreated?: (ownerUserId: string) => boolean
+  /** When true, DeskFleet SA is draining active tasks for self-update and must not start new runs. */
+  isPausedForDrain?: () => boolean
   now?: () => Date
 }
 const MAX_RECEIPTS = 500
@@ -465,7 +467,7 @@ export class ScheduledTasks {
 
   /** Public for deterministic clock tests; the daemon normally drives this with its own timer. */
   async tick(): Promise<void> {
-    if (this.#closed) return
+    if (this.#closed || this.#dependencies.isPausedForDrain?.()) return
     const due = this.#tasks.filter(task => task.enabled && task.nextRunAt && Date.parse(task.nextRunAt) <= this.#now().getTime())
     await Promise.all(due.map(task => this.#track(this.#run(task.id, undefined, task.nextRunAt)).catch(error => console.error("Scheduled task dispatch failed", message(error)))))
   }
@@ -525,6 +527,10 @@ export class ScheduledTasks {
   async #run(id: unknown, manualActor?: AgentActor, scheduledFor?: string, operationId?: string): Promise<ScheduleRun | undefined> {
     const claimed = await this.#serial(async () => {
       if (this.#closed) throw new Error("Scheduler is stopping")
+      if (this.#dependencies.isPausedForDrain?.()) {
+        if (scheduledFor) return undefined
+        throw new Error("DeskFleet SA is draining active tasks for self-update; new scheduled runs are paused.")
+      }
       if (operationId && manualActor) {
         const paramsHash = hashParams("scheduleRun", { scheduleId: id })
         const existing = this.#checkReceipt(operationId, "scheduleRun", manualActor, paramsHash)

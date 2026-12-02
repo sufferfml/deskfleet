@@ -64,6 +64,8 @@ export interface AgentConfiguration {
   skills?: AgentComposerSkill[]
   /** Daemon supports DeskFleet's built-in /i-have-adhd reply style command. */
   supportsAdhdSkill?: boolean
+  /** Daemon supports DeskFleet's built-in /automation delivery skill command. */
+  supportsAutomationSkill?: boolean
   /** Confirmed draft configurations and transitions, scoped to the provider and Workspace. */
   matrix?: AgentConfigurationMatrix
 }

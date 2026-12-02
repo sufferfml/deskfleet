@@ -1249,6 +1249,25 @@ function feedbackGroupAccentSlot(row: WorkspaceRow): number | undefined {
                       <button v-if="canChangeTicketArchive(ticket)" type="button" :disabled="busy" @click="chooseArchive(ticket)">{{ t(ticket.archiveState === 'archived' ? 'superAgent.restoreTicket' : 'superAgent.archiveTicket') }}</button>
                       <span v-else-if="ticket.archiveState && ticket.sessionId && !ticket.workerContext" class="text-ui-text-muted">{{ t('superAgent.workerUnavailable') }}</span>
                     </div>
+                    <div v-if="ticket.automation" data-ticket-automation class="mt-2 flex flex-col gap-1 rounded-md border border-ui-border px-2 py-1.5 text-xs">
+                      <div class="flex flex-wrap items-center justify-between gap-1 text-[11px] font-medium">
+                        <span data-ticket-automation-phase>automation · {{ ticket.automation.phase }}</span>
+                        <span data-ticket-automation-rounds class="text-ui-text-muted">fix {{ ticket.automation.fixRoundsUsed }}/{{ ticket.automation.maxFixRounds }}</span>
+                      </div>
+                      <p v-if="ticket.automation.candidateSnapshot" data-ticket-automation-snapshot class="m-0 select-text font-mono text-[11px] text-ui-text-muted">
+                        {{ ticket.automation.candidateSnapshot.snapshotId }} ({{ ticket.automation.candidateSnapshot.mode }} · tree {{ ticket.automation.candidateSnapshot.treeId.slice(0, 12) }})
+                      </p>
+                      <p v-if="ticket.automation.tracks" data-ticket-automation-tracks class="m-0 text-[11px] text-ui-text-muted">
+                        build={{ ticket.automation.tracks.build }} · install={{ ticket.automation.tracks.install }} · launch={{ ticket.automation.tracks.launch }} · functional={{ ticket.automation.tracks.functional }}
+                      </p>
+                      <ul v-if="ticket.automation.remainingBlockers?.length" data-ticket-automation-blockers class="m-0 list-disc pl-4 text-[11px] text-ui-danger">
+                        <li v-for="blocker in ticket.automation.remainingBlockers" :key="blocker.id">[{{ blocker.source }}] {{ blocker.title }}</li>
+                      </ul>
+                      <ul v-if="ticket.automation.pendingItems?.length" data-ticket-automation-pending class="m-0 list-disc pl-4 text-[11px] text-ui-text-muted">
+                        <li v-for="pending in ticket.automation.pendingItems" :key="pending.id">[{{ pending.category }}] {{ pending.reason }}</li>
+                      </ul>
+                      <p v-if="ticket.automation.evidenceDir" data-ticket-automation-evidence class="m-0 select-text break-all font-mono text-[11px] text-ui-text-muted">{{ ticket.automation.evidenceDir }}</p>
+                    </div>
                     <div v-if="runsByTicketId.get(ticket.id)?.length" data-ticket-linked-runs class="mt-2 flex flex-col gap-1.5 border-t border-ui-border pt-2">
                       <span class="text-[11px] font-medium text-ui-text-muted">{{ t("superAgent.followUp.linkedRuns") }}</span>
                       <div v-for="run in runsByTicketId.get(ticket.id)" :key="run.id" :data-ticket-run="run.id" class="rounded-md border border-ui-border px-2 py-1.5 text-xs">

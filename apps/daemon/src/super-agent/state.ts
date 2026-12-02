@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { adhdCommand } from "@deskfleet/protocol/adhd-command"
+import type { AutomationRunOverrides } from "@deskfleet/protocol/automation-command"
 import type { ComposerReference, ComposerSkillReference } from "@deskfleet/protocol/composer-reference"
 import type { AgentActor } from "@deskfleet/protocol/agent"
-import { createEmptyAccentSlotCounts, isValidAccentSlot, resolveRoomTicketAccentSlots, type SaVisibleMarkerRef, type SuperCoordinator, type SuperCoordinatorUsage, type SuperFeedbackItem, type SuperFeedbackProcessIndex, type SuperMessage, type SuperMessageTicketLinks, type SuperModelSelection, type SuperSnapshot, type SuperStopState, type SuperTicket, type SuperTicketStatus, type SuperWorkerSelection, type SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
+import { createEmptyAccentSlotCounts, isValidAccentSlot, resolveRoomTicketAccentSlots, type AutomationDeliveryRun, type AutomationPendingOnboarding, type AutomationWorkspaceConfig, type SaVisibleMarkerRef, type SuperCoordinator, type SuperCoordinatorUsage, type SuperFeedbackItem, type SuperFeedbackProcessIndex, type SuperMessage, type SuperMessageTicketLinks, type SuperModelSelection, type SuperSnapshot, type SuperStopState, type SuperTicket, type SuperTicketStatus, type SuperWorkerSelection, type SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
 import { recordRoomRecentTicketAccent } from "./accent.ts"
 import { resolveRoomMessageLinks } from "./message-links.ts"
 import type { WorkerTurnOutputState } from "./worker-projection.ts"
@@ -10,6 +11,10 @@ import type { WorkerTurnOutputState } from "./worker-projection.ts"
 export interface StoredSuperMessage extends SuperMessage {
   /** Style at acceptance, including queued or retried requests. */
   adhdEnabled?: boolean
+  /** Structured automation dispatch brief & single-run overrides attached when invoked via /automation. */
+  automationDispatchBrief?: string
+  automationOverrides?: AutomationRunOverrides
+  automationTaskText?: string
   workerRequestId?: string
   attachmentKeys?: string[]
   actor?: AgentActor
@@ -58,9 +63,16 @@ export interface SuperRoom {
   /** Canonical persisted message-to-ticket association map shared by coloring and ticket focus filtering. */
   messageLinks?: SuperMessageTicketLinks
   pendingQuestion?: { ticketId: string; options: string[]; optionDisposition?: "continue" }
+  /** Persisted per-workspace `automation` shared skill settings. */
+  automationConfig?: AutomationWorkspaceConfig
+  /** Persisted pending first-time onboarding prompt awaiting user choice. */
+  pendingAutomationOnboarding?: AutomationPendingOnboarding
+  /** Durable delivery runs attached to tickets in this workspace. */
+  automationRuns?: AutomationDeliveryRun[]
 }
 export interface DispatchIntent {
   adhdEnabled?: boolean
+  automationDispatch?: boolean
   workerSelection?: SuperWorkerSelection
   id: string
   roomId: SuperWorkspaceId
@@ -174,6 +186,7 @@ export function bumpVisibleSeq(room: SuperRoom, target: StoredSuperMessage): num
 }
 
 export function superTaskText(message: StoredSuperMessage): string {
+  if (message.automationTaskText !== undefined) return message.automationTaskText
   if (message.adhdEnabled === undefined || message.command || message.sourceMessageId) return message.text
   return adhdCommand(message.text)?.task ?? message.text
 }
@@ -198,7 +211,7 @@ export function publicRoom(room: SuperRoom, coordinator: SuperCoordinator | unde
     ...(room.lastRead ? { lastRead: { ...room.lastRead } } : {}),
     ...(room.readErrorKeys?.length ? { readErrorKeys: [...room.readErrorKeys] } : {}),
     ...(Object.keys(messageTicketLinks).length ? { messageTicketLinks } : {}),
-    messages: room.messages.map(({ actor, clientTimeZone, correctedTicketId, corrections, options, attachmentKeys, workerRequestId, adhdEnabled, ...message }) => {
+    messages: room.messages.map(({ actor, clientTimeZone, correctedTicketId, corrections, options, attachmentKeys, workerRequestId, adhdEnabled, automationDispatchBrief, automationOverrides, automationTaskText, ...message }) => {
       if (message.state === "routing") message.coordinatorPhase = phaseFor?.(message) ?? "waitingForCoordinator"
       if (message.workerEvent === "permission" || message.workerEvent === "question") message.text = withoutWorkerLink(message.text)
       if (message.role === "user" && actor?.userId) {

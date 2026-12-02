@@ -17,6 +17,11 @@ import { allowsStoppedResume, attachedKeys, frontendContext, quotedAttachmentSou
 import { computeSaWorkspaceSummary, isConfirmedStoppedTurn, isValidAccentSlot, mergeSaMarkerRef, parseSuperCreateTicket, parseSuperLinkMessage, parseSuperMarkRead, parseSuperReusedAttachments, superRequestObject as object, superResourceId as identifier, parseSuperCommandTarget as commandTarget, superMessageText as text, superWorkerCommandName, superWorkerCommandTarget, type SuperCoordinatorOptions, type SuperCoordinatorPhase, type SuperHistorySource, type SuperMachineSummary, type SuperSend, type SuperSnapshot, type SuperWorkerRequest, type SuperWorkspaceId, type SuperWorkspaceSummary } from "@deskfleet/protocol/super-agent"
 import { bumpVisibleSeq, dispatchRecovery, emptyState, errorText, missingCoordinatorProvider, missingWorkerProvider, note, publicRoom, roomFor, STOP_UNCONFIRMED_MS, superTaskText, userFocus, visibleStopState, type DispatchIntent, type StoredSuperTicket, type SuperRoom, type SuperStateStore, type SuperUserState } from "./state.ts"
 import { adhdCommand } from "@deskfleet/protocol/adhd-command"
+import { automationCommand, type AutomationOnboardingChoice, type AutomationRunOverrides } from "@deskfleet/protocol/automation-command"
+import { SuperAutomationService, type AutomationAcceptanceRunner, type AutomationCheckRunner } from "./automation-service.ts"
+import type { IndependentReviewRunner } from "./automation-review.ts"
+import { SelfUpdateDrainController } from "./self-update-drain.ts"
+import type { AutomationDrainStatus } from "@deskfleet/protocol/super-agent-automation"
 import { activeTurn, deliverSuperIntent, ownedPendingRequests, projectSuperEvents, resolveWorkingIntentInputs, syncTicketSnapshotStatus, type SuperEventProjectionFeedback, type SuperWorkers } from "./worker.ts"
 import { routeWorkerCommand, sameCommandTarget } from "./command.ts"
 import { observeWorkerInputs, requestWorkspaceStop, stopWorkspaceDispatch, withdrawDispatch } from "./stop.ts"
@@ -65,6 +70,14 @@ interface Dependencies {
   enableReplyFeedback?: boolean
   /** Override stop confirmation timeout before emitting snapshot_dirty for unconfirmed stops (default 15s). */
   stopUnconfirmedMs?: number
+  /** Shared self-update drain controller coordinated with the daemon scheduler. */
+  drain?: SelfUpdateDrainController
+  /** Resolve a Session's checked-out worktree directory for candidate snapshot locking. */
+  resolveSessionWorktree?: (sessionId: string) => Promise<string | undefined>
+  /** Optional test overrides for automation checks, independent Codex review, and acceptance runners. */
+  automationCheckRunner?: AutomationCheckRunner
+  automationReviewRunner?: IndependentReviewRunner
+  automationAcceptanceRunner?: AutomationAcceptanceRunner
 }
 
 interface ActiveRoute {
@@ -99,9 +112,29 @@ export class SuperAgentService {
   readonly #stopTimers = new Map<string, ReturnType<typeof setTimeout>>()
   readonly #feedback = new SuperFeedbackHub()
   readonly #attribution = new WorkerFeedbackAttribution()
+  readonly #drain: SelfUpdateDrainController
+  readonly #automation: SuperAutomationService
+  #unregisterDrainProbe?: () => void
   #unsubscribe?: () => void
   #unsubscribePreview?: () => void
-  constructor(deps: Dependencies) { this.#deps = deps }
+  constructor(deps: Dependencies) {
+    this.#deps = deps
+    this.#drain = deps.drain ?? new SelfUpdateDrainController()
+    this.#automation = new SuperAutomationService({
+      store: deps.store,
+      workers: uid => projectWorkers(this.#deps, uid),
+      workspaces: uid => this.#deps.workspaces(uid),
+      authorize: actor => this.#deps.authorize(actor),
+      resolveSessionWorktree: async sessionId => deps.resolveSessionWorktree ? deps.resolveSessionWorktree(sessionId) : undefined,
+      notifyChanged: (uid, workspaceId, sourceMessageId) => this.#feedback.notifySnapshotDirty(uid, workspaceId, sourceMessageId),
+      drain: this.#drain,
+      checkRunner: deps.automationCheckRunner,
+      reviewRunner: deps.automationReviewRunner,
+      acceptanceRunner: deps.automationAcceptanceRunner,
+    })
+  }
+  get automation(): SuperAutomationService { return this.#automation }
+  get drain(): SelfUpdateDrainController { return this.#drain }
 
   get feedbackEnabled(): boolean {
     return this.#deps.enableReplyFeedback ?? process.env.DESKFLEET_DISABLE_REPLY_FEEDBACK !== "1"
@@ -289,6 +322,8 @@ export class SuperAgentService {
     snapshot.supportsWorkerReferences = true
     snapshot.supportsWorkerCommands = true
     snapshot.supportsAdhdSkill = true
+    snapshot.supportsAutomationSkill = true
+    snapshot.automation = this.#automation.workspaceSummary(room)
     snapshot.supportsStop = true
     snapshot.supportsStoppedReEdit = true
     snapshot.supportsTicketArchive = true
@@ -443,9 +478,43 @@ export class SuperAgentService {
         if (intent.phase === "uncertain") this.#track(this.#reconcile(uid, intent))
       }
     }
+    this.#unregisterDrainProbe = this.#drain.registerProbe({
+      listActiveWork: async (exemptRunId) => {
+        const items: AutomationDrainStatus["activeItems"] = []
+        for (const key of this.#routes.keys()) {
+          items.push({ kind: "route", id: key })
+        }
+        for (const uid of this.#deps.store.users()) {
+          const state = this.#deps.store.get(uid)
+          for (const intent of state?.intents ?? []) {
+            if (!intent.stop && (intent.phase === "planned" || intent.phase === "working")) {
+              items.push({ kind: "intent", id: intent.id, workspaceId: intent.roomId, ticketId: intent.ticketId, ...(intent.sessionId ? { sessionId: intent.sessionId } : {}) })
+            }
+          }
+          for (const room of state?.rooms ?? []) {
+            for (const ticket of room.tickets) {
+              if (!ticket.archiveState && ticket.sessionId && (ticket.status === "working" || ticket.status === "queued")) {
+                items.push({ kind: "worker_turn", id: `${ticket.id}:${ticket.sessionId}`, workspaceId: room.workspaceId, ticketId: ticket.id, sessionId: ticket.sessionId })
+              }
+            }
+          }
+        }
+        for (const activeRun of this.#automation.listActiveRuns(exemptRunId)) {
+          items.push({ kind: "automation_run", id: activeRun.id, workspaceId: activeRun.workspaceId, ticketId: activeRun.ticketId })
+        }
+        return items
+      },
+    })
+    await this.#automation.recoverPendingRuns((uid, room, ticketId) => {
+      const msg = room.messages.findLast(m => m.role === "user" && m.actor && (!m.ticketId || m.ticketId === ticketId))
+      return msg?.actor ?? { kind: "user", userId: uid, deviceId: "daemon-recovery" }
+    })
   }
   async close() {
     this.#stop.abort()
+    this.#unregisterDrainProbe?.()
+    this.#unregisterDrainProbe = undefined
+    await this.#automation.close()
     for (const timer of this.#stopTimers.values()) clearTimeout(timer)
     this.#stopTimers.clear()
     this.#unsubscribe?.(); this.#unsubscribePreview?.(); this.#feedback.close(); this.#attribution.clear()
@@ -460,8 +529,9 @@ export class SuperAgentService {
   handle(method: "_deskfleet/super-agent/followUpUpdateSource", value: unknown, actor: AgentActor): Promise<FollowUpSourceRecord>
   handle(method: "_deskfleet/super-agent/followUpRuns", value: unknown, actor: AgentActor): Promise<FollowUpRunsPage>
   handle(method: "_deskfleet/super-agent/feedbackProcess", value: unknown, actor: AgentActor): Promise<SuperFeedbackProcessResult>
+  handle(method: "_deskfleet/super-agent/automationDrain", value: unknown, actor: AgentActor): Promise<AutomationDrainStatus>
   handle(method: string, value: unknown, actor: AgentActor): Promise<SuperSnapshot>
-  async handle(method: string, value: unknown, actor: AgentActor): Promise<SuperSnapshot | SuperMachineSummary | SuperWorkspaceSummary | SuperHistory | FollowUpAuthReceipt | FollowUpSourcesResponse | FollowUpSourceRecord | FollowUpRunsPage | SuperFeedbackProcessResult> {
+  async handle(method: string, value: unknown, actor: AgentActor): Promise<SuperSnapshot | SuperMachineSummary | SuperWorkspaceSummary | SuperHistory | FollowUpAuthReceipt | FollowUpSourcesResponse | FollowUpSourceRecord | FollowUpRunsPage | SuperFeedbackProcessResult | AutomationDrainStatus> {
     if (this.#stop.signal.aborted) throw new Error("Workspace agent is stopping")
     if (actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A verified user and device are required")
     if (method === "_deskfleet/super-agent/summary") {
@@ -524,6 +594,26 @@ export class SuperAgentService {
       if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 200)) throw new Error("Invalid run page limit")
       return this.#deps.followUp.listRuns({ userId: actor.userId, workspaceId: wid, sourceKind, sourceId, cursor, limit })
     }
+    if (method === "_deskfleet/super-agent/automationDrain") {
+      const req = object(value)
+      const action = req.action
+      if (action === "enter") {
+        this.#drain.enter(typeof req.reason === "string" && req.reason.trim() ? req.reason.trim() : undefined)
+        return this.#drain.status()
+      }
+      if (action === "resume") {
+        this.#drain.resume()
+        return this.#drain.status()
+      }
+      if (action === "wait") {
+        const timeoutMs = typeof req.timeoutMs === "number" && Number.isFinite(req.timeoutMs) && req.timeoutMs > 0 ? req.timeoutMs : 60_000
+        return (await this.#drain.waitForIdle({ timeoutMs })).status
+      }
+      if (action === "status") {
+        return this.#drain.status()
+      }
+      throw new Error("Invalid automation drain action")
+    }
     if (method === "_deskfleet/super-agent/feedbackProcess") {
       if (!this.feedbackEnabled) throw new Error("Reply feedback is unavailable on this host")
       const parsed = parseSuperFeedbackProcess(value)
@@ -540,6 +630,40 @@ export class SuperAgentService {
     const arg = object(value)
     const workspaceId = arg.workspaceId === null ? null : identifier(arg.workspaceId)
     if (workspaceId !== null) knownWorkspace(await this.#deps.workspaces(uid), workspaceId)
+    if (method === "_deskfleet/super-agent/automationConfigure") {
+      const choice = arg.choice
+      if (choice !== "use_defaults" && choice !== "customize" && choice !== "defer") {
+        throw new Error("Invalid automation onboarding choice")
+      }
+      const overrides = arg.overrides && typeof arg.overrides === "object" && !Array.isArray(arg.overrides)
+        ? arg.overrides as AutomationRunOverrides
+        : {}
+      await this.#automation.configureWorkspace(uid, workspaceId, choice as AutomationOnboardingChoice, overrides)
+      return this.#snapshot(uid, workspaceId)
+    }
+    if (method === "_deskfleet/super-agent/automationRun") {
+      const ticketId = identifier(arg.ticketId)
+      const mergeTicketIds = Array.isArray(arg.mergeTicketIds) ? arg.mergeTicketIds.map(id => identifier(id)) : undefined
+      const requirements = typeof arg.requirements === "string" ? arg.requirements : undefined
+      const acceptanceCriteria = Array.isArray(arg.acceptanceCriteria) ? arg.acceptanceCriteria.filter((c): c is string => typeof c === "string") : undefined
+      const overrides = arg.overrides && typeof arg.overrides === "object" && !Array.isArray(arg.overrides)
+        ? arg.overrides as AutomationRunOverrides
+        : undefined
+      const ticketAuth = arg.ticketAuth && typeof arg.ticketAuth === "object" && !Array.isArray(arg.ticketAuth)
+        ? arg.ticketAuth as Record<string, unknown>
+        : undefined
+      await this.#automation.triggerDelivery({
+        uid, workspaceId, ticketId, mergeTicketIds, requirements, acceptanceCriteria, overrides, ticketAuth, actor,
+        explicitHandback: arg.explicitHandback === true,
+      })
+      return this.#snapshot(uid, workspaceId)
+    }
+    if (method === "_deskfleet/super-agent/automationResume") {
+      const runId = arg.runId === undefined ? undefined : identifier(arg.runId)
+      const ticketId = arg.ticketId === undefined ? undefined : identifier(arg.ticketId)
+      await this.#automation.resumeDelivery({ uid, workspaceId, runId, ticketId, actor })
+      return this.#snapshot(uid, workspaceId)
+    }
     if (method === "_deskfleet/super-agent/snapshot") {
       if (workspaceId !== null && this.#deps.followUp?.isTakeoverActive(uid)) {
         await this.#deps.followUp.syncWorkspaceTakeover(uid, workspaceId)
@@ -796,6 +920,9 @@ export class SuperAgentService {
         const style = !request.command ? adhdCommand(request.text) : undefined
         if (style) room.adhdEnabled = style.enabled
         const styleOnly = !!style && !style.task && !key && !request.mentions?.length
+        if (this.#drain.draining && !styleOnly) {
+          throw new Error("DeskFleet SA is draining active tasks for self-update; new tasks are temporarily paused.")
+        }
         note(room, request.text, { id: request.messageId, role: "user", state: styleOnly ? "answered" : "routing", replyTo: request.replyTo, ...(request.reEditOf && { reEditOf: request.reEditOf }), actor, revision: 0,
           ...((style || room.adhdEnabled) && { adhdEnabled: !!room.adhdEnabled }),
           ...(request.timeZone && { clientTimeZone: request.timeZone }),
@@ -813,7 +940,38 @@ export class SuperAgentService {
       this.#feedback.notifySnapshotDirty(uid, workspaceId, request.messageId)
       if (Array.isArray(accepted)) {
         for (const intent of accepted) this.#scheduleDispatch(uid, intent)
-      } else if (accepted) this.#scheduleRoute(uid, workspaceId, request.messageId)
+      } else if (accepted) {
+        const roomNow = this.#room(uid, workspaceId)
+        const quotedTicketId = ticketOfQuote(roomNow, roomNow.messages.find(item => item.id === request.replyTo), request.replyTo) ?? roomNow.focusTicketId
+        const autoHandled = !request.command
+          ? await this.#automation.handleUserMessage({
+              uid, workspaceId, messageId: request.messageId, text: request.text,
+              replyTo: request.replyTo, actor, targetTicketId: quotedTicketId,
+            })
+          : { handled: false }
+        if (autoHandled.handled) {
+          await this.#transaction(uid, state => {
+            const liveRoom = roomFor(state, workspaceId)
+            const msg = liveRoom.messages.find(item => item.id === request.messageId)
+            if (msg && msg.state === "routing") msg.state = "answered"
+          })
+          this.#feedback.notifySnapshotDirty(uid, workspaceId, request.messageId)
+        } else {
+          if (autoHandled.armedDispatchBrief) {
+            const parsedCmd = automationCommand(request.text)
+            await this.#transaction(uid, state => {
+              const liveRoom = roomFor(state, workspaceId)
+              const msg = liveRoom.messages.find(item => item.id === request.messageId)
+              if (msg) {
+                msg.automationDispatchBrief = autoHandled.armedDispatchBrief
+                if (autoHandled.taskText !== undefined) msg.automationTaskText = autoHandled.taskText
+                if (parsedCmd?.overrides) msg.automationOverrides = parsedCmd.overrides
+              }
+            })
+          }
+          this.#scheduleRoute(uid, workspaceId, request.messageId)
+        }
+      }
     } else if (method === "_deskfleet/super-agent/stop") {
       if (typeof arg.revision !== "number" || !Number.isSafeInteger(arg.revision) || arg.revision < 0) throw new Error("Invalid request revision")
       if (arg.sharedTurns !== undefined && (!Array.isArray(arg.sharedTurns) || arg.sharedTurns.length > 6)) throw new Error("Invalid shared turn selection")
@@ -1288,13 +1446,16 @@ export class SuperAgentService {
         const reference = action.kind === "create" && ticket.referenceTicketId ? room.tickets.find(t => t.id === ticket!.referenceTicketId) : undefined
         const relevantQuote = !split || quoted?.ticketId === ticket.id || (reference && quoted?.ticketId === reference.id)
         const background = ((relevantQuote && quoted?.text) || reference?.summary || "").slice(0, 5000)
-        const parts = [prompt]
+        const parts = source.automationDispatchBrief && action.kind !== "stop"
+          ? [source.automationDispatchBrief, prompt]
+          : [prompt]
         if (action.kind === "create" && !prompt.includes(ticket.scope)) parts.push(`Ticket scope:\n${ticket.scope}`)
         if (action.kind !== "stop" && background && !prompt.includes(background)) parts.push(`Quoted background:\n${background}`)
         const keys = action.kind === "stop" ? [] : attachedKeys(room, source, relevantQuote && !source.command)
         const skills = selectedSkills(source.mentions), references = selectedReferences(source.mentions)
         const intent: DispatchIntent = {
           ...(source.adhdEnabled && !source.command && action.kind !== "stop" && { adhdEnabled: true }),
+          ...(source.automationDispatchBrief && !source.command && action.kind !== "stop" && { automationDispatch: true }),
           ...(skills.length && { skills }), ...(references.length && { references }),
           ...(keys.length ? { attachmentKeys: keys } : {}),
           id: randomUUID(), roomId: workspaceId, messageId, ticketId: ticket.id, actor, provider: ticket.provider,
@@ -1326,6 +1487,22 @@ export class SuperAgentService {
       this.#scheduleRoute(uid, next.handoff.workspaceId, next.handoff.messageId)
     }
     for (const intent of next.intents) {
+      if (intent.automationDispatch) {
+        const roomNow = this.#room(uid, workspaceId)
+        const sourceMsg = roomNow.messages.find(m => m.id === messageId)
+        const targetTicket = roomNow.tickets.find(t => t.id === intent.ticketId)
+        if (targetTicket) {
+          await this.#automation.armTicketForDelivery({
+            uid,
+            workspaceId,
+            ticketId: targetTicket.id,
+            requirements: sourceMsg?.automationTaskText || targetTicket.scope || targetTicket.title,
+            acceptanceCriteria: targetTicket.latestAcceptance ? [targetTicket.latestAcceptance] : [],
+            overrides: sourceMsg?.automationOverrides,
+            sourceMessageId: messageId,
+          })
+        }
+      }
       if (intent.sessionId) this.#watch(uid, intent.sessionId)
       this.#scheduleDispatch(uid, intent)
     }
@@ -1569,10 +1746,12 @@ export class SuperAgentService {
             if (page.length < events.length) slot.dirty = true
             if (!page.length || BigInt(page.at(-1)!.seq) <= BigInt(from)) break
             let projectedFeedback: SuperEventProjectionFeedback | undefined
+            let completedTurnHandback: { turnId: string; eventSeq: string; turnState: string; finalText: string; actor: AgentActor } | undefined
             await this.#transaction(uid, state => {
               const liveRoom = roomFor(state, room.workspaceId)
               const ticket = liveRoom.tickets.find(t => t.id === bound.id && t.sessionId === sessionId)
               if (ticket) {
+                const priorMsgCount = liveRoom.messages.length
                 for (const [intentId, matchedInputId] of resolvedInputs) {
                   const liveIntent = state.intents.find(i => i.id === intentId && !i.inputId)
                   if (liveIntent) liveIntent.inputId = matchedInputId
@@ -1581,9 +1760,32 @@ export class SuperAgentService {
                 observeWorkerInputs(state.intents, snapshot)
                 projectSuperEvents(liveRoom, ticket, page, snapshot, state.intents, feedback => { projectedFeedback = feedback })
                 syncTicketSnapshotStatus(ticket, snapshot, state.intents)
+                const newResult = liveRoom.messages.slice(priorMsgCount).findLast(m => m.workerEvent === "result" && m.ticketId === ticket.id && m.turnId)
+                if (newResult?.turnId) {
+                  const turn = snapshot.turns.find(t => t.id === newResult.turnId)
+                  const sourceActor = liveRoom.messages.findLast(m => m.role === "user" && m.actor && (!m.ticketId || m.ticketId === ticket.id))?.actor
+                    ?? { kind: "user", userId: uid, deviceId: "worker-event" }
+                  if (turn?.state === "completed") {
+                    completedTurnHandback = {
+                      turnId: turn.id,
+                      eventSeq: ticket.lastDeliveredSeq ?? ticket.lastEventSeq ?? snapshot.session.lastEventSeq,
+                      turnState: turn.state,
+                      finalText: newResult.text,
+                      actor: sourceActor,
+                    }
+                  }
+                }
               }
             })
             publishProjectedWorkerFeedback({ uid, workspaceId: room.workspaceId, room: this.#room(uid, room.workspaceId), projected: projectedFeedback, hub: this.#feedback })
+            if (completedTurnHandback) {
+              void this.#automation.observeWorkerTurnCompleted({
+                uid,
+                workspaceId: room.workspaceId,
+                ticketId: bound.id,
+                ...completedTurnHandback,
+              }).catch(error => console.error("Automation turn handback failed:", errorText(error)))
+            }
             notifiedInLoop = true
             from = page.at(-1)!.seq
           }

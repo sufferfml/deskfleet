@@ -367,6 +367,11 @@ description = "Verify Settings startup, shutdown, and the hosted local Agent lif
 depends = ["native:debug", "desktop:build"]
 run = "node apps/desktop/scripts/smoke-local-agent.ts"
 
+[tasks."accept:mac"]
+description = "Run standalone Mac acceptance for DeskFleet SA (reuses checks, desktop build, isolated Electron window checks, and gated external updater)"
+depends = ["native:debug"]
+run = "node scripts/accept-mac.ts"
+
 [tasks."desktop:package"]
 description = "Package the desktop app as installers for the host platform"
 depends = ["desktop:release-build"]

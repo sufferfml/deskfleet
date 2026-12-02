@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n"
 import type { DeskfleetDesktopApi, SuperFeedbackHandle } from "@deskfleet/client/desktop-api"
 import { parseWorkerReference } from "@deskfleet/client/worker-reference"
 import { adhdCommand } from "@deskfleet/protocol/adhd-command"
+import { automationCommand } from "@deskfleet/protocol/automation-command"
 import { archivedTicketError, superWorkerCommandName, type SuperFeedbackPush, type SuperMessage, type SuperSettings, type SuperSnapshot, type SuperWorkerCommandTarget, type SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
 import { useWorkspaceCommands } from "./useWorkspaceCommands.ts"
 import { createStoredWorkspaceAttachment, workspacePromptAttachments, workspaceReusedAttachments, type ComposerAttachment } from "../services/composer-attachments.ts"
@@ -596,6 +597,10 @@ export function useWorkspaceConversation(
         text = style.task
         if (!text && !hasAttachments) return true
       }
+      const auto = needsCoordinator && snapshot.value?.supportsAutomationSkill ? automationCommand(text) : undefined
+      if (auto && (auto.kind !== "run" || !auto.task || !snapshot.value?.automation?.configured || snapshot.value.automation.status === "deferred")) {
+        return true
+      }
       const reference = parseWorkerReference(text)
       const state = snapshot.value
       if (reference) {
@@ -633,7 +638,10 @@ export function useWorkspaceConversation(
     actionError.value = ""
     try {
       const skills = references.flatMap(item => item.reference.kind === "skill" ? [item.reference] : [])
-      const builtIn = !skills.length && snapshot.value?.supportsAdhdSkill && adhdCommand(text)
+      const builtIn = !skills.length && (
+        (snapshot.value?.supportsAdhdSkill && adhdCommand(text))
+        || (snapshot.value?.supportsAutomationSkill && automationCommand(text))
+      )
       const name = builtIn ? undefined : superWorkerCommandName(text)
       if (references.length && !snapshot.value?.supportsComposerMentions) throw new Error(t("superAgent.commands.updateHost"))
       let command: SuperWorkerCommandTarget | undefined

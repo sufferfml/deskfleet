@@ -111,3 +111,40 @@ directory is `.agents/skills/create-pr-with-evidence-skill/`.
 CSS, accessibility, forms, client-side JS, performance, and security. Invoke it
 as `/modern-web-guidance` when implementing or updating web UI or client-side
 browser code; its installed directory is `.agents/skills/modern-web-guidance/`.
+
+## Shared `automation` skill and Mac acceptance
+
+- Repository-owned shared skill body: `skills/automation/SKILL.md` (bundled into
+  the daemon and desktop main builds via `__DESKFLEET_AUTOMATION_SKILL__` and
+  exposed to external acceptance runners through
+  `DESKFLEET_SA_AUTOMATION_SKILL_PATH`). Invoke it as `/automation` or
+  `$automation` across any execution provider.
+- DeskFleet SA project defaults: `scripts/acceptance/automation-defaults.json`
+  (workspace choice and saved defaults persist in DeskFleet SA's SQLite room
+  state, or `.local/automation-settings.json` for standalone CLI runs; first
+  invocation shows actual defaults with `使用默认值` / `修改参数` / `暂不开启`).
+- Delivery orchestration lives in `apps/daemon/src/super-agent/`
+  (`automation-service.ts`, `automation-defaults.ts`, `automation-snapshot.ts`,
+  `automation-review.ts`, `self-update-drain.ts`). Delivery progress, candidate
+  snapshots (including uncommitted changes and multi-ticket combined snapshots),
+  shared fix-round budget (`0–5`, default `3`, initial check = round `0`),
+  independent read-only Codex CLI reviews, and evidence attach directly to the
+  original Ticket.
+- Standalone Mac acceptance entry point: `scripts/accept-mac.ts` (reuses
+  existing checks and `desktop:build`, runs real isolated Electron window
+  verification via `scripts/acceptance/mac-window-check.ts`, and separates
+  `build`, `install`, `launch`, and `functional` results).
+- External out-of-app Mac updater: `scripts/mac-sa-updater.ts` (verifies target
+  authorization, target Mac, DeskFleet SA personal bundle identity, channel
+  `preview`/`stable`, and macOS code signature; backs up, waits for normal
+  graceful quit, atomically replaces, relaunches from the installed path, and
+  rolls back automatically on health-check failure).
+
+Verification commands:
+
+```sh
+mise run check:package-boundaries
+mise exec -- node --test packages/protocol/src/automation-command.test.ts apps/daemon/src/super-agent/automation-delivery.test.ts scripts/mac-sa-updater.test.ts
+mise exec -- pnpm --filter @deskfleet/desktop test -- packages/components/src/views/WorkspaceAutomation.test.ts
+mise run accept:mac -- --non-interactive --json
+```

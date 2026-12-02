@@ -1326,6 +1326,7 @@
       "keyboard": "↑↓ で選択 · Enter または Tab で挿入 · Esc で閉じる",
       "remove": "参照 {name} を削除",
       "adhdSkill": "次の行動を先に示し、作業を手順に分けます。すべてのプロジェクトとエージェントで使えます。",
+      "automationSkill": "ワークスペース配信自動化（スナップショット固定、チェック、読取専用Codexレビュー、回数制限修正、Mac検証、チケット証跡記録）。",
       "adhdMode": {
         "enabled": "この会話の ADHD モードを有効にしました。「stop adhd mode」で解除できます。",
         "disabled": "この会話の ADHD モードを解除しました。"

@@ -10,6 +10,7 @@ import { createCoordinatorRuntime } from "../super-agent/provider.ts"
 import type { routeSuperMessage } from "../super-agent/router.ts"
 import { deterministicScheduleUuid } from "../super-agent/schedule.ts"
 import { SuperAgentService, type SuperUserState } from "../super-agent/service.ts"
+import { SelfUpdateDrainController } from "../super-agent/self-update-drain.ts"
 import { LocalSuperStore } from "../super-agent/store.ts"
 import { createCoordinatorTriageModel } from "../super-agent/triage.ts"
 import { superWorkspaces } from "../super-agent/workspaces.ts"
@@ -172,8 +173,22 @@ async function openMachine(directory: string, hostDirectory: string, options: Ma
       const auth = followUpStore!.getAuth(ownerUserId)
       return !!auth && !auth.globalDisabled && auth.takeoverAllSessions === true && Object.values(auth.grants).some(grant => grant.enabled)
     }
-    schedules = new ScheduledTasks(directory, { agents, catalog, providers, authorize, isSubscribed: isScheduleSubscribed, shouldEmitCreated })
+    const selfUpdateDrain = new SelfUpdateDrainController()
+    schedules = new ScheduledTasks(directory, {
+      agents, catalog, providers, authorize, isSubscribed: isScheduleSubscribed, shouldEmitCreated,
+      isPausedForDrain: () => selfUpdateDrain.draining,
+    })
     await schedules.init()
+    selfUpdateDrain.registerProbe({
+      listActiveWork: async () => schedules!.snapshot().flatMap(task =>
+        task.runs.filter(run => run.state === "claimed" || run.state === "running").map(run => ({
+          kind: "schedule_run" as const,
+          id: `${task.id}:${run.id}`,
+          workspaceId: task.workspaceId,
+          ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+        })),
+      ),
+    })
     providerUpdates = new ProviderUpdates(providers, {
       probe: { directory },
       stopProviders: providerIds => agents!.stopProviders(providerIds),
@@ -220,6 +235,8 @@ async function openMachine(directory: string, hostDirectory: string, options: Ma
       coordinatorOptions: coordinator.options, coordinatorModel: coordinator.model,
       registration: () => central?.status(),
       defaultCoordinator,
+      drain: selfUpdateDrain,
+      resolveSessionWorktree: async sessionId => (await catalog.sessionWorktree(sessionId))?.directories[0]?.path,
       attachments: new SuperAttachmentStore(directory, (uid, path) => catalog.attachments.fileGrant(uid, path)),
       store: superStore, followUp, schedules: scheduleHost, agents, authorize, route: options.superRoute, ...workspaceHelpers,
       providers: () => providers.metadata().providers,

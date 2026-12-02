@@ -31,10 +31,11 @@ function withAdhdSkill<T extends AgentConfiguration | null>(configuration: T): T
   return {
     ...configuration,
     supportsAdhdSkill: true,
+    supportsAutomationSkill: true,
     ...(configuration.matrix ? {
       matrix: {
         ...configuration.matrix,
-        configurations: configuration.matrix.configurations.map(entry => ({ ...entry, supportsAdhdSkill: true })),
+        configurations: configuration.matrix.configurations.map(entry => ({ ...entry, supportsAdhdSkill: true, supportsAutomationSkill: true })),
       },
     } : {}),
   } as T

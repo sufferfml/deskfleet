@@ -5,7 +5,9 @@
   "type": "module",
   "license": "Apache-2.0",
   "scripts": {
-    "typecheck": "tsc --noEmit && tsc -p packages/protocol --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p packages/protocol --noEmit",
+    "accept:mac": "node scripts/accept-mac.ts",
+    "accept:automation": "node scripts/accept-mac.ts --automation"
   },
   "devDependencies": {
     "@sentry/cli": "3.8.2",

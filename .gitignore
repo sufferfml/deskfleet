@@ -27,6 +27,9 @@ apm_modules/
 
 # Development authentication emails contain one-use secrets.
 .local/mail/
+# Local automation settings and acceptance evidence artifacts.
+.local/automation-evidence/
+.local/automation-settings.json
 
 # Optional native Firebase configurations are injected in release CI or local dev.
 /apps/web/android/app/google-services.json

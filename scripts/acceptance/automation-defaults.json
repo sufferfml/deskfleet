@@ -1,0 +1,74 @@
+{
+  "schemaVersion": "1.0",
+  "skill": "automation",
+  "project": "deskfleet-sa",
+  "description": "DeskFleet SA Mac delivery acceptance and shared automation skill defaults.",
+  "commands": {
+    "accept": "node scripts/accept-mac.ts",
+    "acceptNonInteractive": "node scripts/accept-mac.ts --non-interactive --json",
+    "automation": "node scripts/accept-mac.ts --automation",
+    "updater": "node scripts/mac-sa-updater.ts",
+    "checks": [
+      "node scripts/check-package-boundaries.ts",
+      "pnpm typecheck",
+      "node --test packages/protocol/src/automation-command.test.ts apps/daemon/src/super-agent/automation-delivery.test.ts scripts/mac-sa-updater.test.ts",
+      "pnpm --filter @deskfleet/desktop test -- packages/components/src/views/WorkspaceAutomation.test.ts"
+    ],
+    "build": "pnpm --filter @deskfleet/desktop build"
+  },
+  "defaults": {
+    "maxFixRounds": 3,
+    "minFixRounds": 0,
+    "maxFixRoundsLimit": 5,
+    "reviewProvider": "codex",
+    "reviewReadOnly": true,
+    "reviewTimeoutMs": 180000,
+    "checkTimeoutMs": 600000,
+    "acceptanceTimeoutMs": 600000,
+    "allowSelfUpdateInstall": false,
+    "targetChannel": "preview",
+    "targetAppPath": "/Applications/DeskFleet SA Preview.app",
+    "targetBundleId": "io.github.yet-another-ai.deskfleet.workspace-agent.preview",
+    "allowOnlineDeploy": false,
+    "allowRealProviderCalls": false,
+    "autoCommitOrPush": false,
+    "evidenceDir": ".local/automation-evidence"
+  },
+  "workspaceSettingsPath": ".local/automation-settings.json",
+  "onboardingChoices": [
+    {
+      "id": "use_defaults",
+      "label": "使用默认值",
+      "description": "按 DeskFleet SA 实际默认值开启本工作区 automation（修复最多 3 轮，真实覆盖安装默认关闭，仅执行检查、只读 Codex 审查与隔离 Mac 窗口验收）。"
+    },
+    {
+      "id": "customize",
+      "label": "修改参数",
+      "description": "修改本工作区允许调整的默认参数（修复轮数 0–5、目标渠道 preview/stable、目标设备、真实安装授权及证据目录）。"
+    },
+    {
+      "id": "defer",
+      "label": "暂不开启",
+      "description": "保存本工作区暂不开启状态；后续可通过 /automation reconfigure 重新开启。"
+    }
+  ],
+  "selfUpdateChannels": {
+    "preview": {
+      "appPath": "/Applications/DeskFleet SA Preview.app",
+      "bundleId": "io.github.yet-another-ai.deskfleet.workspace-agent.preview",
+      "executableName": "deskfleet-sa-preview",
+      "displayName": "DeskFleet SA Preview",
+      "userDataDirName": "DeskFleet SA Preview",
+      "builderConfig": "apps/desktop/electron-builder.sa-preview.yml"
+    },
+    "stable": {
+      "appPath": "/Applications/DeskFleet SA.app",
+      "bundleId": "io.github.yet-another-ai.deskfleet.workspace-agent",
+      "executableName": "deskfleet-workspace-agent",
+      "displayName": "DeskFleet SA",
+      "userDataDirName": "DeskFleet Workspace Agent",
+      "builderConfig": "apps/desktop/electron-builder.super-agent.yml",
+      "teamIdentifier": "F4JU7KUCD5"
+    }
+  }
+}

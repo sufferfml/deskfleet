@@ -136,6 +136,57 @@ export {
 
 export type { StoppedTurnTicketLike } from "./super-agent-reedit.ts"
 
+import type {
+  AutomationConfigureParams,
+  AutomationDrainParams,
+  AutomationDrainStatus,
+  AutomationResumeParams,
+  AutomationRunParams,
+  AutomationWorkspaceSummary,
+  SuperTicketAutomationSummary,
+} from "./super-agent-automation.ts"
+
+export type {
+  AutomationAcceptanceAssertion,
+  AutomationAcceptanceResult,
+  AutomationBlocker,
+  AutomationCandidateSnapshot,
+  AutomationCheckResult,
+  AutomationConfigValues,
+  AutomationConfigureParams,
+  AutomationDeliveryPhase,
+  AutomationDeliveryRun,
+  AutomationDrainParams,
+  AutomationDrainStatus,
+  AutomationEffectivePolicy,
+  AutomationFixBatch,
+  AutomationInstallAuthorization,
+  AutomationOnboardingChoiceInfo,
+  AutomationPendingOnboarding,
+  AutomationPendingVerificationItem,
+  AutomationProjectDefaults,
+  AutomationResumeParams,
+  AutomationReviewCriterionResult,
+  AutomationReviewResult,
+  AutomationRunParams,
+  AutomationSourceSnapshot,
+  AutomationTicketAuth,
+  AutomationTrackOutcome,
+  AutomationTrackStatus,
+  AutomationWorkspaceConfig,
+  AutomationWorkspaceSummary,
+  SuperTicketAutomationSummary,
+} from "./super-agent-automation.ts"
+
+export {
+  canEnterInstallGate,
+  DEFAULT_AUTOMATION_ONBOARDING_CHOICES,
+  isTerminalAutomationPhase,
+  mergeAutomationConfigValues,
+  resolveEffectiveAutomationPolicy,
+  summarizeAutomationRun,
+} from "./super-agent-automation.ts"
+
 export {
   isConfirmedStoppedTurn,
   parseSuperReusedAttachments,
@@ -232,6 +283,8 @@ export interface SuperTicket {
   archiveState?: "archiving" | "archived"
   workerContext?: AgentSessionContext
   historySources?: SuperHistorySource[]
+  /** Delivery automation state, fix-round budget, candidate snapshot, and evidence attached to this original ticket. */
+  automation?: SuperTicketAutomationSummary
   updatedAt: string
 }
 
@@ -288,6 +341,9 @@ export interface SuperSnapshot {
   supportsWorkerReferences?: boolean
   supportsWorkerCommands?: boolean
   supportsAdhdSkill?: boolean
+  supportsAutomationSkill?: boolean
+  /** Workspace-scoped automation skill onboarding/configuration and self-update drain state. */
+  automation?: AutomationWorkspaceSummary
   supportsComposerMentions?: boolean
   supportsAttachmentPreviews?: boolean
   /** Present only on an explicit read of one attachment in this conversation. */
@@ -390,6 +446,10 @@ export interface SuperMethods {
   "_deskfleet/super-agent/feedbackProcess": { params: SuperFeedbackProcessParams; result: SuperFeedbackProcessResult }
   "_deskfleet/super-agent/summary": { params: Record<string, never>; result: SuperMachineSummary }
   "_deskfleet/super-agent/markRead": { params: SuperMarkReadParams; result: SuperWorkspaceSummary }
+  "_deskfleet/super-agent/automationConfigure": { params: AutomationConfigureParams; result: SuperSnapshot }
+  "_deskfleet/super-agent/automationRun": { params: AutomationRunParams; result: SuperSnapshot }
+  "_deskfleet/super-agent/automationResume": { params: AutomationResumeParams; result: SuperSnapshot }
+  "_deskfleet/super-agent/automationDrain": { params: AutomationDrainParams; result: AutomationDrainStatus }
 }
 
 export function superRequestObject(value: unknown): Record<string, unknown> {
